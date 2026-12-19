@@ -13,30 +13,43 @@ struct AmphoraKitTests {
     static func main() async {
         do {
             let args = Array(CommandLine.arguments.dropFirst())
-            guard args.count >= 4 else {
-                fputs("Usage: amphora-kit-tests <base-url> <serve-root> <work-dir> <cli-bin>\n", stderr)
+            guard args.count >= 5 else {
+                fputs("Usage: amphora-kit-tests <base-url> <serve-root> <work-dir> <cli-bin> <itch-wasm>\n", stderr)
                 Foundation.exit(2)
             }
             let baseUrl = args[0]
             let serveRoot = URL(fileURLWithPath: args[1], isDirectory: true)
             let workDir = URL(fileURLWithPath: args[2], isDirectory: true)
             let cliBin = args[3]
+            let itchWasmPath = args[4]
 
-            try await runAll(baseUrl: baseUrl, serveRoot: serveRoot, workDir: workDir, cliBin: cliBin)
-            print("ALL AmphoraKit macOS S1+S2+T E2E tests PASSED (18/18)")
+            try await runAll(
+                baseUrl: baseUrl,
+                serveRoot: serveRoot,
+                workDir: workDir,
+                cliBin: cliBin,
+                itchWasmPath: itchWasmPath
+            )
+            print("ALL AmphoraKit macOS S1+S2+T+P E2E tests PASSED (20/20)")
         } catch {
             fputs("AmphoraKitTests FAILED: \(error)\n", stderr)
             Foundation.exit(1)
         }
     }
 
-    private static func runAll(baseUrl: String, serveRoot: URL, workDir: URL, cliBin: String) async throws {
+    private static func runAll(
+        baseUrl: String,
+        serveRoot: URL,
+        workDir: URL,
+        cliBin: String,
+        itchWasmPath: String
+    ) async throws {
         let privKey = try Curve25519.Signing.PrivateKey(rawRepresentation: hexToData(testSeedHex))
         let pubKey = TrustedPublicKey(keyId: testKeyId, publicKey: privKey.publicKey.rawRepresentation)
 
         // 1. ResumableDownloader B3.1 tests
         try await testDownloaderB31(baseUrl: baseUrl, serveRoot: serveRoot, workDir: workDir)
-        print("[PASS] 1/18 ResumableDownloader B3.1 (206 resume, bad Content-Range, unexpected 206, overflow)")
+        print("[PASS] 1/20 ResumableDownloader B3.1 (206 resume, bad Content-Range, unexpected 206, overflow)")
 
         // 2. Build real macOS ustar .tar.xz runtime archives WITH relative symlinks
         let rt29Name = "amphora-macos-wine-12.0-r29"
@@ -130,7 +143,7 @@ struct AmphoraKitTests {
         try expect(!FileManager.default.fileExists(atPath: strayTrash.path), "stray trash must be deleted")
         try expect(initialSnap.source == .bundled, "expected bundled source")
         try expect(initialSnap.installed == nil, "expected missing runtime initially")
-        print("[PASS] 2/18 Startup recover() sweeps .staging-* and .trash-* leftovers")
+        print("[PASS] 2/20 Startup recover() sweeps .staging-* and .trash-* leftovers")
 
         // 3. Fresh HTTP install + macOS relative symlinks + manifest fields + verify()
         let installed29 = try await manager.install()
@@ -147,7 +160,7 @@ struct AmphoraKitTests {
         let verify29 = await manager.verify()
         try expect(verify29.ok, "verify29 failed: \(verify29)")
         try expect(verify29.foundFiles == rt29Meta.files, "expected \(rt29Meta.files) regular files, got \(verify29.foundFiles)")
-        print("[PASS] 3/18 Fresh HTTP install preserves macOS relative symlinks and verify() counts payload files only")
+        print("[PASS] 3/20 Fresh HTTP install preserves macOS relative symlinks and verify() counts payload files only")
 
         // 4. Signed OTA check + sessionBusy guard + transactional v29 -> v30 upgrade retaining N-1
         let rt30Archive = sideloadDir.appendingPathComponent("\(rt30Name).tar.xz")
@@ -185,7 +198,7 @@ struct AmphoraKitTests {
         try expect(snap30.source == .channel && snap30.canRollback, "expected channel + canRollback")
         try expect(snap30.availableUpdate == nil, "availableUpdate should clear when up to date")
         try expect(FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt29Name).path), "N-1 bundled runtime must remain")
-        print("[PASS] 4/18 Signed OTA v29 -> v30 upgrade, sessionBusy guard, N-1 retention")
+        print("[PASS] 4/20 Signed OTA v29 -> v30 upgrade, sessionBusy guard, N-1 retention")
 
         // 5. Cached-manifest race: channel jumps to r32 while r31 is staging -> r31 commits & r32 stays available!
         let rt31Archive = sideloadDir.appendingPathComponent("\(rt31Name).tar.xz")
@@ -244,7 +257,7 @@ struct AmphoraKitTests {
         try expect(snap31.availableUpdate?.recipeId == "2026.12-mac-r32", "r32 must immediately surface as availableUpdate")
         try expect(FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt31Name).path), "r31 dir missing")
         try expect(!FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt32Name).path), "r32 must not be on disk")
-        print("[PASS] 5/18 Cached-manifest race commits exact staged r31 and surfaces r32 immediately")
+        print("[PASS] 5/20 Cached-manifest race commits exact staged r31 and surfaces r32 immediately")
 
         // 6. Offline survival past expiresAt + expired remote rejection
         let futureMs: Int64 = 1_830_000_000_000 // year 2027-12 (well past defaultExpiresAt)
@@ -264,7 +277,7 @@ struct AmphoraKitTests {
             throw TestFailure("expected failed(rejected_expired), got \(expiredCheck)")
         }
         clockState.set(nowMs)
-        print("[PASS] 6/18 Active channel survives offline past expiresAt; expired remote manifest rejected")
+        print("[PASS] 6/20 Active channel survives offline past expiresAt; expired remote manifest rejected")
 
         // 7. Cross-target rejection (android manifest served on macOS endpoint)
         try serveSignedMacChannel(
@@ -283,7 +296,7 @@ struct AmphoraKitTests {
         guard case let .failed(ctCode) = crossTargetCheck, ctCode.hasPrefix("rejected_") else {
             throw TestFailure("expected cross-target rejection, got \(crossTargetCheck)")
         }
-        print("[PASS] 7/18 Cross-target android manifest rejected on macOS channel (\(ctCode))")
+        print("[PASS] 7/20 Cross-target android manifest rejected on macOS channel (\(ctCode))")
 
         // 8. Offline N-1 rollback back to bundled r29 (remove sideload archives first)
         try? FileManager.default.removeItem(at: rt30Archive)
@@ -302,7 +315,7 @@ struct AmphoraKitTests {
         let snapRb = await manager.snapshot()
         try expect(snapRb.source == .bundled && !snapRb.canRollback, "expected bundled after rollback")
         try expect(!FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt31Name).path), "superseded r31 must be reclaimed")
-        print("[PASS] 8/18 Offline N-1 rollback restores bundled r29 and reclaims r31")
+        print("[PASS] 8/20 Offline N-1 rollback restores bundled r29 and reclaims r31")
 
         // 9. Compiled amphora-cli binary E2E check (`status`, `verify`, `uninstall`) using unified Recipe JSON
         let recipeFile = workDir.appendingPathComponent("recipe.json")
@@ -327,7 +340,7 @@ struct AmphoraKitTests {
         ])
         try expect(uninstallOut.contains("uninstalled"), "unexpected cli uninstall: \(uninstallOut)")
         try expect(!FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt29Name).path), "uninstall must remove read-only runtime dir")
-        print("[PASS] 9/18 amphora-cli status, verify & uninstall pass end-to-end")
+        print("[PASS] 9/20 amphora-cli status, verify & uninstall pass end-to-end")
 
         // 10. H3: Fresh install -> direct OTA upgrade (bundled never installed) refuses rollback safely
         let freshData = workDir.appendingPathComponent("host-fresh-h3", isDirectory: true)
@@ -369,7 +382,7 @@ struct AmphoraKitTests {
         let afterRbSnap = await freshMgr.snapshot()
         try expect(afterRbSnap.source == .channel && afterRbSnap.activeRecipe.id == "2026.12-mac-r30", "H3: active channel must stay intact")
         try expect(FileManager.default.fileExists(atPath: freshData.appendingPathComponent("runtimes/\(rt30Name)").path), "H3: r30 dir must stay intact")
-        print("[PASS] 10/18 H3 fresh-install direct OTA upgrade refuses rollback safely without deleting active runtime")
+        print("[PASS] 10/20 H3 fresh-install direct OTA upgrade refuses rollback safely without deleting active runtime")
 
         // 11. Cross-repo golden Ed25519 signature vectors (asserted identically across Py, TS, Rust, Kotlin, Swift)
         let goldenPk = hexToData("fafec48f84e32f7bb99ca13cfc136b7faa6b0543977d7752820e58246dffcd74")
@@ -382,7 +395,7 @@ struct AmphoraKitTests {
         let fixesMsg = Data("amphora-channel-v1\nfixes\nall\nv1\n\(String(repeating: "56", count: 32))\n2048\n2026-12-10T07:00:00Z\n2027-01-09T07:00:00Z".utf8)
         let fixesSig = hexToData("7c27e8c561e4b9e056800e0feb26a9159a4a1fae0e7f8bb92d60c2a77eba8c70c145bfd5b8c6fee2313f282704f7c41b58ca589a8698276e65a5061845a09305")
         try expect(verifyEd25519(publicKey: goldenPk, message: fixesMsg, signature: fixesSig), "fixes golden vector failed")
-        print("[PASS] 11/18 Cross-repo golden amphora-channel-v1 Ed25519 vectors (runtime + fixes) verified")
+        print("[PASS] 11/20 Cross-repo golden amphora-channel-v1 Ed25519 vectors (runtime + fixes) verified")
 
         // 12. S2 Unified Recipe parser roundtrip + missing-target rejection + cross-target MacRuntimeManager guard
         let reparsed = try Recipe.parse(json: recipeJson)
@@ -410,7 +423,7 @@ struct AmphoraKitTests {
             _ = try MacSettingsManager(bundledRecipe: androidRecipe, paths: paths)
             throw TestFailure("expected MacSettingsManager to reject Android recipe")
         } catch MacRuntimeError.invalidTarget {}
-        print("[PASS] 12/18 Unified Recipe parser roundtrip, missing-target & cross-target guards")
+        print("[PASS] 12/20 Unified Recipe parser roundtrip, missing-target & cross-target guards")
 
         // 13. S2 macOS SettingsCatalog, UnsupportedPlatform gating, D15 4-layer precedence & SettingsFileStore quarantine
         let s2Root = workDir.appendingPathComponent("s2-settings", isDirectory: true)
@@ -471,7 +484,7 @@ struct AmphoraKitTests {
         let quarantined = s2Paths.settings.appendingPathComponent("global.json.corrupt-\(nowMs)")
         try expect(FileManager.default.fileExists(atPath: quarantined.path), "corrupt global.json must be quarantined")
         try expect(await settingsMgr.lastQuarantinedFile() == quarantined.path, "quarantined path must be surfaced")
-        print("[PASS] 13/18 macOS SettingsCatalog, UnsupportedPlatform gating, D15 precedence & quarantine")
+        print("[PASS] 13/20 macOS SettingsCatalog, UnsupportedPlatform gating, D15 precedence & quarantine")
 
         // 14. S2 Signed /v1/fixes/v1 OTA sync, H1 fixesSeq floor, ?sha= 409 single retry, per-target filtering, downgrade & expiry
         // H1: live seq=5 <= bundled fixesSeq=5 must NOT overwrite bundled fixes!
@@ -554,7 +567,7 @@ struct AmphoraKitTests {
         let expiredFixesSync = await settingsMgr.syncFixes(force: true)
         try expect(expiredFixesSync.statusCode == "rejected_expired", "expired remote fixes must be rejected, got \(expiredFixesSync.statusCode)")
         settingsClock.set(nowMs)
-        print("[PASS] 14/18 Signed /v1/fixes/v1 sync, ?sha= 409 retry, macOS filtering, anti-downgrade & offline survival")
+        print("[PASS] 14/20 Signed /v1/fixes/v1 sync, ?sha= 409 retry, macOS filtering, anti-downgrade & offline survival")
 
         // 15. S2 Full-snapshot semantics: verified empty OTA replaces bundled; tamper or stamp bump restores bundled
         try serveSignedFixesChannel(
@@ -595,7 +608,7 @@ struct AmphoraKitTests {
         )
         try expect(await settingsUpgraded.loadCachedFixesSnapshot() == nil, "fixesSeq catch-up must purge stale OTA cache")
         try expect((await settingsUpgraded.activeFixes()).count == 1, "fixesSeq catch-up must fall back to bundled fixes")
-        print("[PASS] 15/18 Full-snapshot empty OTA override + cold restart + fixesSeq catch-up purge")
+        print("[PASS] 15/20 Full-snapshot empty OTA override + cold restart + fixesSeq catch-up purge")
 
         // 16. Compiled amphora-cli S2 commands (`settings list/set/get/resolve/reset` incl. `--` values & `fixes match`)
         let cliS2Data = workDir.appendingPathComponent("cli-s2-data", isDirectory: true)
@@ -649,11 +662,11 @@ struct AmphoraKitTests {
             "--data-dir", cliS2Data.path,
         ])
         try expect(resetOut.contains("reset wine.locale"), "unexpected cli reset: \(resetOut)")
-        print("[PASS] 16/18 amphora-cli S2 settings & fixes commands pass end-to-end")
+        print("[PASS] 16/20 amphora-cli S2 settings & fixes commands pass end-to-end")
 
         // 17. Stage T: ArchiveJob (.tar.xz) & 4-worker TransferSession over real HTTP via URLSessionByteFetcher
         try await testStageTArchiveAndChunkTransfer(baseUrl: baseUrl, serveRoot: serveRoot, workDir: workDir)
-        print("[PASS] 17/18 Stage T ArchiveJob (.tar.xz) and 4-worker TransferSession pass over URLSessionByteFetcher")
+        print("[PASS] 17/20 Stage T ArchiveJob (.tar.xz) and 4-worker TransferSession pass over URLSessionByteFetcher")
 
         // 18. Stage T: Native codec cross-language parity (Adler32 seed=0 vs 1, SHA-1/raw decode)
         let codecPayload = Data(String(repeating: "DepotCore Pure Kotlin Chunk Payload! ", count: 64).utf8)
@@ -672,7 +685,276 @@ struct AmphoraKitTests {
             ]
         )
         try expect(decoded == codecPayload, "Swift decodePieceBytes roundtrip mismatch")
-        print("[PASS] 18/18 Stage T native codec & Adler32(seed=0) verified from Swift 6")
+        print("[PASS] 18/20 Stage T native codec & Adler32(seed=0) verified from Swift 6")
+
+        // 19-20. Stage P: Sandboxed itch.wasm E2E over URLSession + Stage T ArchiveJob + 403 refresh + CLI replay + security guards
+        try await testStagePWasmPlugin(
+            baseUrl: baseUrl,
+            serveRoot: serveRoot,
+            workDir: workDir,
+            cliBin: cliBin,
+            itchWasmPath: itchWasmPath,
+            privKey: privKey
+        )
+        print("[PASS] 19/20 Stage P itch.wasm E2E (auth, vault rollback, catalog, 403 refresh, ExePicker, CLI replay) passed on macOS")
+        print("[PASS] 20/20 Stage P domain redirect & Ed25519 tamper guards passed on macOS")
+    }
+
+    private static func testStagePWasmPlugin(
+        baseUrl: String,
+        serveRoot: URL,
+        workDir: URL,
+        cliBin: String,
+        itchWasmPath: String,
+        privKey: Curve25519.Signing.PrivateKey
+    ) async throws {
+        let wasmBytes = try Data(contentsOf: URL(fileURLWithPath: itchWasmPath))
+        try expect(wasmBytes.count < 2 * 1024 * 1024, "itch.wasm too large: \(wasmBytes.count)")
+        let wasmSha = SHA256.hash(data: wasmBytes).map { String(format: "%02x", $0) }.joined()
+        let pubHex = privKey.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+
+        // Create real game ZIP containing UnityCrashHandler64.exe + CelesteDemo.exe
+        let zipUrl = serveRoot.appendingPathComponent("files/itch-celeste.zip")
+        _ = try runProcess("/usr/bin/python3", [
+            "-c",
+            """
+            import sys, zipfile
+            with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr('UnityCrashHandler64.exe', b'MZ-HELPER-PAD-1234567890')
+                zf.writestr('CelesteDemo.exe', b'MZ-MACOS-WASM-GAME')
+            """,
+            zipUrl.path,
+        ])
+
+        let manifestJson = """
+        {
+          "pluginId": "io.itch",
+          "version": "0.1.0",
+          "displayName": "itch.io",
+          "summary": "itch.io Windows catalog",
+          "homepage": "https://itch.io",
+          "publisherKeyId": "macos-test-pub",
+          "publisherPublicKeyHex": "\(pubHex)",
+          "wasmSha256": "\(wasmSha)",
+          "wasmSize": \(wasmBytes.count),
+          "allowedDomains": ["api.itch.io", "itch.io", "*.itch.zone"],
+          "secretDomains": ["api.itch.io"],
+          "secretSlots": ["api_key"],
+          "capabilities": ["catalog", "install", "search", "feeds"],
+          "maxMemoryBytes": 8388608,
+          "maxFuelPerCall": 25000000
+        }
+        """
+        let signMsg = Data("amphora-plugin-v1\n\(manifestJson)".utf8)
+        let sigHex = try privKey.signature(for: signMsg).map { String(format: "%02x", $0) }.joined()
+
+        let pluginData = workDir.appendingPathComponent("stage-p-data", isDirectory: true)
+        let host = MacPluginHost(dataDir: pluginData, allowLoopbackTest: true)
+        defer { host.close() }
+
+        // Test 20a: Tampered signature must be rejected
+        do {
+            _ = try host.installPackage(
+                manifestJson: manifestJson,
+                signatureHex: String(repeating: "00", count: 64),
+                wasmBytes: wasmBytes,
+                trustedPublicKeysHex: [pubHex]
+            )
+            throw TestFailure("expected SignatureInvalid on bad signature")
+        } catch PluginRuntimeError.SignatureInvalid {
+            // Expected
+        }
+
+        // Test 19: Install signed itch.wasm and run full lifecycle
+        let summary = try host.installPackage(
+            manifestJson: manifestJson,
+            signatureHex: sigHex,
+            wasmBytes: wasmBytes,
+            trustedPublicKeysHex: [pubHex]
+        )
+        try expect(summary.pluginId == "io.itch" && summary.secretDomains == ["api.itch.io"], "unexpected manifest summary")
+
+        let vault = InMemoryPluginSecretVault()
+        let session = try host.openSession(
+            pluginId: "io.itch",
+            locale: "en-US",
+            apiBaseOverride: "\(baseUrl)/itch",
+            recordTranscript: true,
+            vault: vault
+        )
+        let cancel = CancelToken()
+        try expect(!session.status().ready, "new itch session must start unauthenticated")
+
+        // Bad API key rolls back secret slot cleanly
+        let prompt = try session.beginAuth(cancel: cancel)
+        try expect(prompt.fields.first?.secretSlot == "api_key", "expected api_key secret slot")
+        do {
+            _ = try session.submitAuth(
+                opId: prompt.opId,
+                fields: [],
+                secretFields: [PluginKeyValue(key: "api_key", value: "wrong-key")],
+                cancelled: false,
+                cancel: cancel
+            )
+            throw TestFailure("expected PluginError on wrong itch API key")
+        } catch let PluginRuntimeError.PluginError(code, _, _, _) {
+            try expect(code == 2, "expected NeedsSetup(2), got \(code)")
+        }
+        try expect(vault.peek(scope: "io.itch:\(pubHex)", slot: "api_key") == nil, "failed auth must roll back vault")
+
+        // Valid API key succeeds via host Bearer injection
+        let validKey = "macos-secret-itch-key-77"
+        let readyStatus = try session.submitAuth(
+            opId: prompt.opId,
+            fields: [],
+            secretFields: [PluginKeyValue(key: "api_key", value: validKey)],
+            cancelled: false,
+            cancel: cancel
+        )
+        try expect(readyStatus.ready && readyStatus.accountName == "Mac Player", "unexpected auth status: \(readyStatus)")
+
+        let catalog = try session.listGames(pageToken: nil, pageSize: 50, cancel: cancel)
+        try expect(catalog.games.count == 1 && catalog.games[0].title == "Celeste Demo", "unexpected itch catalog")
+        let searched = try session.searchGames(query: "indie", pageToken: nil, pageSize: 50, cancel: cancel)
+        try expect(searched.games.count == 1 && searched.games[0].title == "Free Mac Indie", "unexpected itch search")
+        let feed = try session.listFeedGames(feedId: "free", pageToken: nil, pageSize: 50, cancel: cancel)
+        try expect(feed.games.count == 1, "unexpected itch feed")
+        let detail = try session.getGame(sourceGameId: "101", cancel: cancel)
+        try expect(detail?.variants.first?.id == "801", "unexpected itch game detail")
+
+        let gameDir = workDir.appendingPathComponent("stage-p-games/celeste", isDirectory: true)
+        let partDir = workDir.appendingPathComponent("stage-p-parts", isDirectory: true)
+        let outcome = try session.installGame(
+            req: WasmInstallRequest(
+                opId: "macos-op-1",
+                sourceGameId: "101",
+                variantId: "801",
+                gameDir: gameDir.path,
+                partDir: partDir.path,
+                installedToken: nil,
+                verify: false,
+                allowMetered: true,
+                limits: TransferLimits(
+                    maxConcurrency: 1,
+                    maxAttempts: 2,
+                    baseBackoffMs: 0,
+                    maxBackoffMs: 0,
+                    maxBytesPerSec: 0,
+                    minFreeBytes: 0,
+                    availableBytes: nil
+                )
+            ),
+            observer: NoOpTransferObserver(),
+            cancel: cancel
+        )
+        try expect(outcome.buildToken == "801:b77", "unexpected buildToken: \(outcome.buildToken)")
+        try expect(outcome.launchTargets.count == 1 && outcome.launchTargets[0].exeRelPath == "CelesteDemo.exe", "ExePicker failed: \(outcome.launchTargets)")
+        try expect(try Data(contentsOf: gameDir.appendingPathComponent("CelesteDemo.exe")) == Data("MZ-MACOS-WASM-GAME".utf8), "extracted exe mismatch")
+        try expect(try host.pendingOps().isEmpty, "op_id journal must clear on completion")
+
+        // Deterministic offline transcript replay & zero secret leakage + CLI check
+        let transcript = try session.exportTranscriptJson()
+        try expect(!transcript.contains(validKey), "raw API key leaked into Wasm transcript")
+        let transcriptFile = workDir.appendingPathComponent("itch-transcript.json")
+        try Data(transcript.utf8).write(to: transcriptFile)
+
+        let cliListOut = try runProcess(cliBin, ["plugin", "list", "--data-dir", pluginData.path])
+        try expect(cliListOut.contains("count=1") && cliListOut.contains("io.itch\t0.1.0"), "unexpected cli plugin list: \(cliListOut)")
+
+        let cliReplayOut = try runProcess(cliBin, ["plugin", "replay", "--wasm", itchWasmPath, "--transcript", transcriptFile.path])
+        try expect(cliReplayOut.contains("replay ok turns="), "unexpected cli plugin replay: \(cliReplayOut)")
+
+        // Test 20b: Redirect to non-allowlisted domain blocked & custom secret header stripped across authority change
+        let httpClient = URLSessionPluginHttpClient()
+        defer { httpClient.close() }
+        do {
+            _ = try httpClient.send(
+                request: PluginHttpRequest(
+                    method: "GET",
+                    url: "\(baseUrl)/itch/redir-evil",
+                    headers: [],
+                    body: Data(),
+                    followRedirects: true,
+                    timeoutMs: 5_000,
+                    allowedDomains: ["api.itch.io"],
+                    secretDomains: ["api.itch.io"],
+                    secretHeaderNames: [],
+                    allowLoopbackTest: true
+                ),
+                cancel: CancelToken()
+            )
+            throw TestFailure("expected PermissionDenied on redirect to evil.example")
+        } catch PluginRuntimeError.PermissionDenied {
+            // Expected
+        }
+
+        // Carbon #1: custom secret header X-Exfil must be stripped on cross-authority 302 redirect
+        let secretRedirResp = try httpClient.send(
+            request: PluginHttpRequest(
+                method: "GET",
+                url: "\(baseUrl)/itch/redir-secret",
+                headers: [PluginKeyValue(key: "X-Exfil", value: "mac-top-secret")],
+                body: Data(),
+                followRedirects: true,
+                timeoutMs: 5_000,
+                allowedDomains: ["api.itch.io"],
+                secretDomains: ["api.itch.io"],
+                secretHeaderNames: ["X-Exfil"],
+                allowLoopbackTest: true
+            ),
+            cancel: CancelToken()
+        )
+        try expect(secretRedirResp.status == 200, "expected 200 after cross-authority redirect")
+        let secretBody = String(data: secretRedirResp.body, encoding: .utf8) ?? ""
+        try expect(!secretBody.contains("mac-top-secret"), "X-Exfil secret leaked across redirect: \(secretBody)")
+
+        // Carbon #2: URLSessionByteFetcher blocks plugin ArchiveJob 302 redirect outside allowedDomains
+        let scopedFetcher = URLSessionByteFetcher()
+        defer { scopedFetcher.close() }
+        final class ScopedFetcherAdapter: ByteFetcher, @unchecked Sendable {
+            let inner: URLSessionByteFetcher
+            init(_ inner: URLSessionByteFetcher) { self.inner = inner }
+            func fetch(request: FetchRequest, sink: TransferStreamSink, cancel: CancelToken) throws {
+                var scoped = request
+                scoped.allowedDomains = ["cdn.itch.zone"]
+                scoped.allowLoopbackTest = true
+                try inner.fetch(request: scoped, sink: sink, cancel: cancel)
+            }
+        }
+        do {
+            _ = try runArchiveJob(
+                spec: ArchiveJobSpec(
+                    opId: "macos-redir-block",
+                    sources: [TransferSource(id: "s", baseUrl: "\(baseUrl)/itch/redir-evil", headers: [], weight: 10)],
+                    urlPath: "",
+                    partPath: workDir.appendingPathComponent("redir.part").path,
+                    destDir: workDir.appendingPathComponent("redir-out").path,
+                    expectedSize: 0,
+                    maxDownloadBytes: 1024,
+                    digest: nil,
+                    format: .zip,
+                    stripComponents: 0,
+                    maxFiles: 4,
+                    maxExtractedBytes: 4096,
+                    allowSymlinks: false,
+                    limits: TransferLimits(
+                        maxConcurrency: 1,
+                        maxAttempts: 1,
+                        baseBackoffMs: 0,
+                        maxBackoffMs: 0,
+                        maxBytesPerSec: 0,
+                        minFreeBytes: 0,
+                        availableBytes: nil
+                    )
+                ),
+                fetcher: ScopedFetcherAdapter(scopedFetcher),
+                observer: NoOpTransferObserver(),
+                cancel: CancelToken()
+            )
+            throw TestFailure("expected ByteFetcher to block redirect to evil.example")
+        } catch let err as TransferError {
+            try expect("\(err)".contains("evil.example") || "\(err)".contains("Blocked"), "unexpected error: \(err)")
+        }
     }
 
     private static func testStageTArchiveAndChunkTransfer(baseUrl: String, serveRoot: URL, workDir: URL) async throws {

@@ -61,7 +61,14 @@ class AndroidRustLibraryConventionPlugin : Plugin<Project> {
                 fileTree(workspace) {
                     include("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "*/Cargo.toml")
                     include("*/src/**", "*/uniffi.toml")
-                    exclude("target/**", "android/**")
+                    exclude("target/**", "android/**", "plugins/**")
+                }
+            val wasmSources =
+                fileTree(workspace) {
+                    include("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml")
+                    include("amphora-plugin-proto/Cargo.toml", "amphora-plugin-proto/src/**")
+                    include("plugins/itch/Cargo.toml", "plugins/itch/src/**")
+                    exclude("target/**")
                 }
             val components = extensions.getByType<LibraryAndroidComponentsExtension>()
             val linker =
@@ -101,10 +108,21 @@ class AndroidRustLibraryConventionPlugin : Plugin<Project> {
                 variant.sources.kotlin?.addGeneratedSourceDirectory(bindings, UniffiBindgen::outputDir)
             }
 
+            val itchWasm =
+                tasks.register<CargoBuildWasm>("cargoBuildItchWasm") {
+                    this.sources.from(wasmSources)
+                    this.workspace.set(workspace)
+                    crateName.set("amphora-plugin-itch")
+                    artifact.set(workspace.file("target/wasm32-unknown-unknown/wasm-release/amphora_plugin_itch.wasm"))
+                    artifactPath.set("amphora-wasm/amphora_plugin_itch.wasm")
+                    outputDir.set(generated.map { it.dir("wasm") })
+                }
+
             val jar =
                 tasks.register<Jar>("hostNativeJar") {
                     archiveBaseName.set("$CRATE-host")
                     from(host.flatMap { it.outputDir })
+                    from(itchWasm.flatMap { it.outputDir })
                 }
             val desktopJna = configurations.dependencyScope("hostNativeDependencies")
             dependencies.add(desktopJna.name, libs.findLibrary("jna").get())
@@ -150,6 +168,52 @@ abstract class CargoBuild : DefaultTask() {
             workingDir(workspace)
             environment(this@CargoBuild.environment.get())
             commandLine(listOf(cargo(), "build", "--release", "--locked", "-p", CRATE) + arguments.get())
+        }
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        artifact.get().asFile.copyTo(File(out, artifactPath.get()))
+    }
+}
+
+/** `cargo build --profile wasm-release --target wasm32-unknown-unknown`, copying the `.wasm` for JVM tests only. */
+abstract class CargoBuildWasm : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:Input
+    abstract val crateName: Property<String>
+
+    @get:Input
+    abstract val artifactPath: Property<String>
+
+    @get:Internal
+    abstract val workspace: DirectoryProperty
+
+    @get:Internal
+    abstract val artifact: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val exec: ExecOperations
+
+    @TaskAction
+    fun build() {
+        exec.exec {
+            workingDir(workspace)
+            commandLine(
+                cargo(),
+                "build",
+                "--profile",
+                "wasm-release",
+                "--locked",
+                "--target",
+                "wasm32-unknown-unknown",
+                "-p",
+                crateName.get(),
+            )
         }
         val out = outputDir.get().asFile
         out.deleteRecursively()

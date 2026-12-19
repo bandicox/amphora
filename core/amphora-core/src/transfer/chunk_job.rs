@@ -393,7 +393,13 @@ impl TransferSession {
             let file_spec = &self.spec.files[task.file_idx];
             let piece_spec = &file_spec.pieces[task.piece_idx];
             let url = build_request_url(&src.base_url, &piece_spec.url_path)?;
-            let req = FetchRequest { url, headers: src.headers.clone(), range: piece_spec.range };
+            let req = FetchRequest {
+                url,
+                headers: src.headers.clone(),
+                range: piece_spec.range,
+                allowed_domains: None,
+                allow_loopback_test: false,
+            };
 
             let expected_wire = if piece_spec.wire_len > 0 { Some(u64::from(piece_spec.wire_len)) } else { None };
             let sink = TransferStreamSink::for_memory_piece(

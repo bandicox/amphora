@@ -1,0 +1,352 @@
+// Amphora Sandbox Plugin Protocol v1 (Stage P, Fable §§3.7-3.10, P1/P2/P5).
+//
+// Strictly append-only protobuf3 wire schema shared between `amphora-core` (host
+// runtime) and independently distributed WebAssembly plugins.
+//
+// Guest Wasm ABI (ZERO host imports):
+//   memory                                   -- linear WebAssembly memory
+//   amphora_alloc(len: u32) -> u32           -- allocate buffer in guest memory
+//   amphora_dealloc(ptr: u32, len: u32)      -- release buffer in guest memory
+//   amphora_handle(ptr: u32, len: u32) -> u64 -- input: PluginEvent protobuf;
+//                                               return: (out_ptr << 32) | out_len
+//                                               pointing to PluginEffectBatch protobuf.
+
+syntax = "proto3";
+
+package amphora.plugin.v1;
+
+message KeyValue {
+  string key = 1;
+  string value = 2;
+}
+
+message CatalogFeed {
+  string id = 1;
+  string label = 2;
+}
+
+message PluginVariant {
+  string id = 1;
+  string label = 2;
+  uint64 size_bytes = 3;
+  string build_token = 4;
+  bool is_default = 5;
+}
+
+message PluginGame {
+  string source_game_id = 1;
+  string title = 2;
+  string developer = 3;
+  uint64 steam_app_id = 4;
+  uint64 size_bytes = 5;
+  string version = 6;
+  string unsupported_reason = 7;
+  repeated PluginVariant variants = 8;
+  string summary = 9;
+  string store_url = 10;
+  bool owned = 11;
+  string price_label = 12;
+  string cover_url = 13;
+}
+
+message PluginLaunchTarget {
+  string exe_rel_path = 1;
+  string working_dir_rel = 2;
+  repeated string args = 3;
+  string label = 4;
+  bool primary = 5;
+}
+
+message InstalledFile {
+  string rel_path = 1;
+  uint64 size_bytes = 2;
+}
+
+message AuthField {
+  string id = 1;
+  string label = 2;
+  string hint = 3;
+  // When non-empty, host stores the user's input directly into this secret vault
+  // slot and NEVER passes the raw secret text back into Wasm memory.
+  string secret_slot = 4;
+  bool required = 5;
+  bool advanced = 6;
+}
+
+message HttpHeader {
+  string name = 1;
+  string value = 2;
+  // When non-empty, host resolves this secret slot (only for manifest.secret_domains)
+  // and injects `secret_prefix + secret_value` right before sending the request.
+  string secret_slot = 3;
+  string secret_prefix = 4;
+}
+
+enum ArchiveFormatKind {
+  ARCHIVE_FORMAT_UNSPECIFIED = 0;
+  ARCHIVE_FORMAT_SINGLE_FILE = 1;
+  ARCHIVE_FORMAT_ZIP = 2;
+  ARCHIVE_FORMAT_TAR_XZ = 3;
+  ARCHIVE_FORMAT_TAR_GZ = 4;
+  ARCHIVE_FORMAT_TAR_ZST = 5;
+}
+
+enum ErrorCode {
+  ERROR_UNKNOWN = 0;
+  ERROR_UNSUPPORTED = 1;
+  ERROR_NEEDS_SETUP = 2;
+  ERROR_NETWORK = 3;
+  ERROR_STORAGE = 4;
+  ERROR_NOT_FOUND = 5;
+  ERROR_IO = 6;
+  ERROR_CORRUPT = 7;
+}
+
+// ---------------------------------------------------------------------------
+// Host -> Plugin Events
+// ---------------------------------------------------------------------------
+
+message InitEvent {
+  string locale = 1;
+  // Optional loopback override for hermetic host tests; always empty in production.
+  string api_base_override = 2;
+}
+
+message StartAuthEvent {
+  string op_id = 1;
+}
+
+message AuthSubmittedEvent {
+  string op_id = 1;
+  repeated KeyValue fields = 2;
+  repeated string saved_secret_slots = 3;
+  bool cancelled = 4;
+}
+
+message SignOutEvent {
+  string op_id = 1;
+}
+
+message ListGamesEvent {
+  string op_id = 1;
+  string page_token = 2;
+  uint32 page_size = 3;
+}
+
+message SearchGamesEvent {
+  string op_id = 1;
+  string query = 2;
+  string page_token = 3;
+  uint32 page_size = 4;
+}
+
+message ListFeedGamesEvent {
+  string op_id = 1;
+  string feed_id = 2;
+  string page_token = 3;
+  uint32 page_size = 4;
+}
+
+message GetGameEvent {
+  string op_id = 1;
+  string source_game_id = 2;
+}
+
+message StartInstallEvent {
+  string op_id = 1;
+  string source_game_id = 2;
+  string variant_id = 3;
+  string installed_token = 4;
+  bool verify = 5;
+  bool allow_metered = 6;
+  repeated InstalledFile existing_files = 7;
+}
+
+message CancelOperationEvent {
+  string op_id = 1;
+}
+
+message HttpResponseEvent {
+  uint64 req_id = 1;
+  uint32 status = 2;
+  repeated KeyValue headers = 3;
+  bytes body = 4;
+  string error = 5;
+}
+
+message KvValueEvent {
+  uint64 req_id = 1;
+  string key = 2;
+  bool found = 3;
+  bytes value = 4;
+}
+
+message SecretStatusEvent {
+  uint64 req_id = 1;
+  string slot = 2;
+  bool exists = 3;
+}
+
+message TransferDoneEvent {
+  string op_id = 1;
+  bool ok = 2;
+  repeated InstalledFile files = 3;
+  uint64 bytes_downloaded = 4;
+  uint64 bytes_extracted = 5;
+  string error = 6;
+}
+
+message SourceAuthExpiredEvent {
+  string op_id = 1;
+  string source_id = 2;
+}
+
+message PluginEvent {
+  oneof payload {
+    InitEvent init = 1;
+    StartAuthEvent start_auth = 2;
+    AuthSubmittedEvent auth_submitted = 3;
+    SignOutEvent sign_out = 4;
+    ListGamesEvent list_games = 5;
+    SearchGamesEvent search_games = 6;
+    ListFeedGamesEvent list_feed_games = 7;
+    GetGameEvent get_game = 8;
+    StartInstallEvent start_install = 9;
+    CancelOperationEvent cancel_operation = 10;
+    HttpResponseEvent http_response = 11;
+    KvValueEvent kv_value = 12;
+    SecretStatusEvent secret_status = 13;
+    TransferDoneEvent transfer_done = 14;
+    SourceAuthExpiredEvent source_auth_expired = 15;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Plugin -> Host Effects
+// ---------------------------------------------------------------------------
+
+message SetPluginStatusEffect {
+  bool ready = 1;
+  string account_name = 2;
+  string setup_hint = 3;
+  uint32 capabilities = 4;
+  repeated CatalogFeed feeds = 5;
+}
+
+message PromptAuthEffect {
+  string op_id = 1;
+  string title = 2;
+  string subtitle = 3;
+  string help_url = 4;
+  string help_label = 5;
+  repeated AuthField fields = 6;
+}
+
+message HttpRequestEffect {
+  uint64 req_id = 1;
+  string method = 2;
+  string url = 3;
+  repeated HttpHeader headers = 4;
+  bytes body = 5;
+  bool follow_redirects = 6;
+  uint32 timeout_ms = 7;
+}
+
+message KvGetEffect {
+  uint64 req_id = 1;
+  string key = 2;
+}
+
+message KvPutEffect {
+  string key = 1;
+  bytes value = 2;
+}
+
+message KvDeleteEffect {
+  string key = 1;
+}
+
+message SecretCheckEffect {
+  uint64 req_id = 1;
+  string slot = 2;
+}
+
+message SecretDeleteEffect {
+  string slot = 1;
+}
+
+message CatalogPageResultEffect {
+  string op_id = 1;
+  repeated PluginGame games = 2;
+  string next_page_token = 3;
+}
+
+message GameDetailResultEffect {
+  string op_id = 1;
+  bool found = 2;
+  PluginGame game = 3;
+}
+
+message RunArchiveJobEffect {
+  string op_id = 1;
+  string url = 2;
+  uint64 expected_size = 3;
+  uint64 max_download_bytes = 4;
+  string md5_hex = 5;
+  string sha256_hex = 6;
+  ArchiveFormatKind format = 7;
+  uint32 strip_components = 8;
+  string target_filename = 9;
+}
+
+message UpdateTransferSourceEffect {
+  string op_id = 1;
+  string source_id = 2;
+  string url = 3;
+}
+
+message InstallCompleteEffect {
+  string op_id = 1;
+  string source_game_id = 2;
+  string variant_id = 3;
+  string build_token = 4;
+  uint64 size_bytes = 5;
+  repeated PluginLaunchTarget launch_targets = 6;
+}
+
+message OpCompleteEffect {
+  string op_id = 1;
+  string message = 2;
+}
+
+message OpFailedEffect {
+  string op_id = 1;
+  ErrorCode code = 2;
+  string user_message = 3;
+  string debug_message = 4;
+  bool retryable = 5;
+}
+
+message PluginEffect {
+  oneof payload {
+    SetPluginStatusEffect set_plugin_status = 1;
+    PromptAuthEffect prompt_auth = 2;
+    HttpRequestEffect http_request = 3;
+    KvGetEffect kv_get = 4;
+    KvPutEffect kv_put = 5;
+    KvDeleteEffect kv_delete = 6;
+    SecretCheckEffect secret_check = 7;
+    SecretDeleteEffect secret_delete = 8;
+    CatalogPageResultEffect catalog_page_result = 9;
+    GameDetailResultEffect game_detail_result = 10;
+    RunArchiveJobEffect run_archive_job = 11;
+    UpdateTransferSourceEffect update_transfer_source = 12;
+    InstallCompleteEffect install_complete = 13;
+    OpCompleteEffect op_complete = 14;
+    OpFailedEffect op_failed = 15;
+  }
+}
+
+message PluginEffectBatch {
+  repeated PluginEffect effects = 1;
+}

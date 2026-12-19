@@ -134,7 +134,12 @@ internal class HttpUrlConnectionByteFetcher(
             } catch (e: Exception) {
                 throw TransferException.InvalidSpec("Invalid URL: ${request.url}")
             }
-        validateTransferUrl(currentUrl, previousScheme = null)
+        validateTransferUrl(
+            url = currentUrl,
+            previousScheme = null,
+            allowedDomains = request.allowedDomains,
+            allowLoopbackTest = request.allowLoopbackTest,
+        )
         var headers = request.headers
         var redirects = 0
 
@@ -179,7 +184,12 @@ internal class HttpUrlConnectionByteFetcher(
                             } catch (e: Exception) {
                                 throw TransferException.InvalidSpec("Invalid redirect Location: $location")
                             }
-                        validateTransferUrl(nextUrl, previousScheme = currentUrl.protocol)
+                        validateTransferUrl(
+                            url = nextUrl,
+                            previousScheme = currentUrl.protocol,
+                            allowedDomains = request.allowedDomains,
+                            allowLoopbackTest = request.allowLoopbackTest,
+                        )
                         if (!sameAuthority(currentUrl, nextUrl)) {
                             headers = headers.filterNot { isSensitiveHeader(it.name) }
                         }
@@ -226,23 +236,57 @@ internal class HttpUrlConnectionByteFetcher(
         const val MAX_REDIRECTS = 5
         val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
 
-        fun validateTransferUrl(url: URL, previousScheme: String?) {
+        fun validateTransferUrl(
+            url: URL,
+            previousScheme: String?,
+            allowedDomains: List<String>?,
+            allowLoopbackTest: Boolean,
+        ) {
+            val raw = url.toString()
             val scheme = url.protocol.lowercase(Locale.US)
             val host = url.host.lowercase(Locale.US)
-            if (!url.userInfo.isNullOrEmpty() || host.isEmpty()) {
+            if (raw.contains('\\') || !url.userInfo.isNullOrEmpty() || host.isEmpty() || host.endsWith(".")) {
                 throw TransferException.InvalidSpec("Disallowed transfer URL: $url")
             }
             if (previousScheme.equals("https", ignoreCase = true) && scheme != "https") {
                 throw TransferException.InvalidSpec("Blocked HTTPS downgrade redirect to $url")
             }
+            val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
             val allowed =
-                when (scheme) {
-                    "https" -> true
-                    "http" -> host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
-                    else -> false
+                if (allowedDomains != null) {
+                    when (scheme) {
+                        "https" ->
+                            (allowLoopbackTest && isLoopback) ||
+                                allowedDomains.any { domainMatchesPattern(host, it) }
+                        "http" -> allowLoopbackTest && isLoopback
+                        else -> false
+                    }
+                } else {
+                    when (scheme) {
+                        "https" -> true
+                        "http" -> isLoopback
+                        else -> false
+                    }
                 }
             if (!allowed) {
-                throw TransferException.InvalidSpec("Transfer URL must use HTTPS or loopback HTTP: $url")
+                val msg =
+                    if (allowedDomains != null) {
+                        "Blocked transfer URL outside allowed domains: $url"
+                    } else {
+                        "Transfer URL must use HTTPS or loopback HTTP: $url"
+                    }
+                throw TransferException.InvalidSpec(msg)
+            }
+        }
+
+        fun domainMatchesPattern(host: String, pattern: String): Boolean {
+            val h = host.lowercase(Locale.US)
+            val p = pattern.lowercase(Locale.US)
+            return if (p.startsWith("*.")) {
+                val suffix = p.substring(2)
+                h.length > suffix.length + 1 && h.endsWith(".$suffix")
+            } else {
+                h == p
             }
         }
 

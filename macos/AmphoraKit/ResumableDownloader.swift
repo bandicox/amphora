@@ -189,8 +189,13 @@ public final class URLSessionByteFetcher: ByteFetcher, @unchecked Sendable {
         guard let url = URL(string: request.url) else {
             throw TransferError.InvalidSpec(reason: "Invalid URL: \(request.url)")
         }
-        guard SessionRouterDelegate.isAllowedTransferURL(url, previousScheme: nil) else {
-            throw TransferError.InvalidSpec(reason: "Transfer URL must use HTTPS or loopback HTTP: \(request.url)")
+        guard SessionRouterDelegate.isAllowedTransferURL(
+            url,
+            previousScheme: nil,
+            allowedDomains: request.allowedDomains,
+            allowLoopbackTest: request.allowLoopbackTest
+        ) else {
+            throw TransferError.InvalidSpec(reason: "Blocked transfer URL outside allowed domains: \(request.url)")
         }
 
         var urlRequest = URLRequest(
@@ -218,7 +223,12 @@ public final class URLSessionByteFetcher: ByteFetcher, @unchecked Sendable {
 
         let task = session.dataTask(with: urlRequest)
         let taskId = task.taskIdentifier
-        let context = TaskStreamContext(sink: sink, cancel: cancel)
+        let context = TaskStreamContext(
+            sink: sink,
+            cancel: cancel,
+            allowedDomains: request.allowedDomains,
+            allowLoopbackTest: request.allowLoopbackTest
+        )
         router.register(taskId: taskId, context: context)
         lock.lock()
         let closedDuringCreate = closed
@@ -261,15 +271,19 @@ private final class ProgressTransferObserver: TransferObserver, @unchecked Senda
 private final class TaskStreamContext: @unchecked Sendable {
     let sink: TransferStreamSink
     let cancel: CancelToken
+    let allowedDomains: [String]?
+    let allowLoopbackTest: Bool
     private let semaphore = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var recordedError: Error?
     private var finished = false
     private var redirectCount = 0
 
-    init(sink: TransferStreamSink, cancel: CancelToken) {
+    init(sink: TransferStreamSink, cancel: CancelToken, allowedDomains: [String]?, allowLoopbackTest: Bool) {
         self.sink = sink
         self.cancel = cancel
+        self.allowedDomains = allowedDomains
+        self.allowLoopbackTest = allowLoopbackTest
     }
 
     func incrementRedirects() -> Int {
@@ -382,7 +396,12 @@ private final class SessionRouterDelegate: NSObject, URLSessionDataDelegate, @un
         }
         let previousUrl = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
         guard let nextUrl = request.url,
-              Self.isAllowedTransferURL(nextUrl, previousScheme: previousUrl?.scheme)
+              Self.isAllowedTransferURL(
+                  nextUrl,
+                  previousScheme: previousUrl?.scheme,
+                  allowedDomains: ctx.allowedDomains,
+                  allowLoopbackTest: ctx.allowLoopbackTest
+              )
         else {
             let desc = request.url?.absoluteString ?? "<nil>"
             ctx.recordIfNil(TransferError.InvalidSpec(reason: "Blocked redirect URL: \(desc)"))
@@ -452,24 +471,55 @@ private final class SessionRouterDelegate: NSObject, URLSessionDataDelegate, @un
         context(for: task)?.finish(withError: error)
     }
 
-    static func isAllowedTransferURL(_ url: URL, previousScheme: String?) -> Bool {
-        if url.user != nil || url.password != nil {
+    static func isAllowedTransferURL(
+        _ url: URL,
+        previousScheme: String?,
+        allowedDomains: [String]?,
+        allowLoopbackTest: Bool
+    ) -> Bool {
+        if url.absoluteString.contains("\\") || url.user != nil || url.password != nil {
             return false
         }
-        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty else {
+        guard let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              !host.isEmpty,
+              !host.hasSuffix(".")
+        else {
             return false
         }
         if previousScheme?.lowercased() == "https", scheme != "https" {
             return false
         }
+        let isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+        if let allowedDomains {
+            switch scheme {
+            case "https":
+                return (allowLoopbackTest && isLoopback)
+                    || allowedDomains.contains { domainMatches(host: host, pattern: $0) }
+            case "http":
+                return allowLoopbackTest && isLoopback
+            default:
+                return false
+            }
+        }
         switch scheme {
         case "https":
             return true
         case "http":
-            return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+            return isLoopback
         default:
             return false
         }
+    }
+
+    private static func domainMatches(host: String, pattern: String) -> Bool {
+        let h = host.lowercased()
+        let p = pattern.lowercased()
+        if p.hasPrefix("*.") {
+            let suffix = String(p.dropFirst(2))
+            return h.count > suffix.count + 1 && h.hasSuffix("." + suffix)
+        }
+        return h == p
     }
 
     private static func sameAuthority(_ a: URL, _ b: URL) -> Bool {

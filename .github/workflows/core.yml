@@ -36,7 +36,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      - name: Build itch Wasm plugin
+        run: cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p amphora-plugin-itch
+
       - name: Tests
+        env:
+          AMPHORA_REQUIRE_WASM_E2E: "1"
         run: cargo test --locked
 
   swift:

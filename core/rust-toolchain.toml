@@ -2,4 +2,4 @@
 channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
-targets = ["aarch64-linux-android"]
+targets = ["aarch64-linux-android", "wasm32-unknown-unknown"]

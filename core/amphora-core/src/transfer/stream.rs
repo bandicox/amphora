@@ -127,6 +127,8 @@ pub(crate) fn download_file_with_arc(
             url,
             headers: source.headers.clone(),
             range: if offset > 0 { Some(ByteRange { start: offset, end_inclusive: None }) } else { None },
+            allowed_domains: None,
+            allow_loopback_test: false,
         };
 
         let bytes_total = expected.unwrap_or(0);

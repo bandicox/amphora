@@ -34,6 +34,11 @@ struct AmphoraCli {
           settings resolve [--game-id <id> --exe-name <name> --exe-sha256 <sha> --steam-app-id <id>]
           fixes sync [--force]
           fixes match --game-id <id> [--exe-name <name> --exe-sha256 <sha> --steam-app-id <id>]
+
+        Sandboxed Wasm plugin commands:
+          plugin list --data-dir <dir>
+          plugin install --data-dir <dir> --manifest <manifest.json> --sig <hex> --wasm <plugin.wasm> [--trust-key <hex>]
+          plugin replay --wasm <plugin.wasm> --transcript <transcript.json>
         """
     }
 
@@ -52,6 +57,11 @@ struct AmphoraCli {
         var exeName = ""
         var exeSha256 = ""
         var steamAppId: UInt64?
+        var manifestPath: String?
+        var sigHex: String?
+        var wasmPath: String?
+        var transcriptPath: String?
+        var trustKeys: [String] = []
         var positionals: [String] = []
 
         var i = 1
@@ -99,6 +109,16 @@ struct AmphoraCli {
                     throw CliError("Invalid --steam-app-id: \(raw)")
                 }
                 steamAppId = parsed
+            case "--manifest":
+                manifestPath = try requireValue("--manifest")
+            case "--sig":
+                sigHex = try requireValue("--sig")
+            case "--wasm":
+                wasmPath = try requireValue("--wasm")
+            case "--transcript":
+                transcriptPath = try requireValue("--transcript")
+            case "--trust-key":
+                trustKeys.append(try requireValue("--trust-key"))
             default:
                 // Allow unknown `--...` tokens only as the <value> of `settings set <id> <value>` (e.g. `wine.args`).
                 if arg.hasPrefix("--") && !(command == "settings" && positionals.count == 2 && positionals.first == "set") {
@@ -107,6 +127,19 @@ struct AmphoraCli {
                 positionals.append(arg)
             }
             i += 1
+        }
+
+        if command == "plugin" {
+            try runPluginCommand(
+                positionals: positionals,
+                dataDirPath: dataDirPath,
+                manifestPath: manifestPath,
+                sigHex: sigHex,
+                wasmPath: wasmPath,
+                transcriptPath: transcriptPath,
+                trustKeys: trustKeys
+            )
+            return
         }
 
         guard let recipePath, let dataDirPath else {
@@ -325,6 +358,64 @@ struct AmphoraCli {
 
         default:
             throw CliError("Unknown fixes subcommand: \(sub)")
+        }
+    }
+
+    private static func runPluginCommand(
+        positionals: [String],
+        dataDirPath: String?,
+        manifestPath: String?,
+        sigHex: String?,
+        wasmPath: String?,
+        transcriptPath: String?,
+        trustKeys: [String]
+    ) throws {
+        guard let sub = positionals.first else {
+            throw CliError("Missing plugin subcommand (list|install|replay)")
+        }
+        switch sub {
+        case "list":
+            guard let dataDirPath else { throw CliError("plugin list requires --data-dir") }
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true))
+            defer { host.close() }
+            let installed = try host.listInstalled()
+            print("count=\(installed.count)")
+            for p in installed {
+                print("\(p.pluginId)\t\(p.version)\t\(p.displayName)\tdomains=\(p.allowedDomains.joined(separator: ","))")
+            }
+
+        case "install":
+            guard let dataDirPath, let manifestPath, let sigHex, let wasmPath else {
+                throw CliError("plugin install requires --data-dir, --manifest, --sig, and --wasm")
+            }
+            let manifestJson = try String(contentsOfFile: manifestPath, encoding: .utf8)
+            let wasmBytes = try Data(contentsOf: URL(fileURLWithPath: wasmPath))
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true))
+            defer { host.close() }
+            let summary = try host.installPackage(
+                manifestJson: manifestJson,
+                signatureHex: sigHex,
+                wasmBytes: wasmBytes,
+                trustedPublicKeysHex: trustKeys
+            )
+            print("installed=\(summary.pluginId) version=\(summary.version) wasmBytes=\(summary.wasmSize)")
+
+        case "replay":
+            guard let wasmPath, let transcriptPath else {
+                throw CliError("plugin replay requires --wasm and --transcript")
+            }
+            let wasmBytes = try Data(contentsOf: URL(fileURLWithPath: wasmPath))
+            let transcriptJson = try String(contentsOfFile: transcriptPath, encoding: .utf8)
+            let report = try replayPluginTranscript(
+                wasmBytes: wasmBytes,
+                transcriptJson: transcriptJson,
+                maxMemoryBytes: 0,
+                maxFuelPerCall: 0
+            )
+            print("replay ok turns=\(report.turns) fuel=\(report.totalFuelUsed) elapsedMs=\(report.elapsedMs)")
+
+        default:
+            throw CliError("Unknown plugin subcommand: \(sub)")
         }
     }
 

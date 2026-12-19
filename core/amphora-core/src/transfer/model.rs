@@ -290,6 +290,11 @@ pub struct FetchRequest {
     pub url: String,
     pub headers: Vec<HeaderPair>,
     pub range: Option<ByteRange>,
+    /// Optional domain allowlist enforced by host redirect handlers on the initial URL
+    /// and every 30x redirect hop (`None` = unrestricted first-party HTTPS; `Some(domains)`
+    /// = plugin-scoped allowlist where loopback is allowed only if `allow_loopback_test`).
+    pub allowed_domains: Option<Vec<String>>,
+    pub allow_loopback_test: bool,
 }
 
 /// Host-implemented byte fetcher: opens a single HTTP request, reports status and

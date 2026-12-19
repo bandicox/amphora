@@ -23,9 +23,12 @@ trap cleanup EXIT
 (
   cd "$core_dir"
   cargo build --release --locked -p amphora-core
+  cargo build --profile wasm-release --locked --target wasm32-unknown-unknown -p amphora-plugin-itch
   cargo run --release --locked -q -p uniffi-bindgen -- generate \
     --library target/release/libamphora_core.dylib --language swift --out-dir "$out/bindings"
 )
+
+itch_wasm="$core_dir/target/wasm32-unknown-unknown/wasm-release/amphora_plugin_itch.wasm"
 
 mkdir -p "$out/build"
 
@@ -43,7 +46,8 @@ swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
   "$macos_dir/AmphoraKit/RuntimeChannelClient.swift" \
   "$macos_dir/AmphoraKit/ResumableDownloader.swift" \
   "$macos_dir/AmphoraKit/MacRuntimeManager.swift" \
-  "$macos_dir/AmphoraKit/MacSettingsManager.swift"
+  "$macos_dir/AmphoraKit/MacSettingsManager.swift" \
+  "$macos_dir/AmphoraKit/MacPluginHost.swift"
 
 # 2. Build amphora-cli binary linking AmphoraKit
 swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
@@ -86,9 +90,10 @@ if [[ ! -s "$port_file" ]]; then
 fi
 port="$(tr -d '[:space:]' < "$port_file")"
 
-# 5. Execute all 16 macOS AmphoraKit + amphora-cli S1+S2 E2E tests
+# 5. Execute all 20 macOS AmphoraKit + amphora-cli S1+S2+T+P E2E tests
 "$out/build/amphora-kit-tests" \
   "http://127.0.0.1:$port" \
   "$out/serve" \
   "$out/work" \
-  "$out/build/amphora-cli"
+  "$out/build/amphora-cli" \
+  "$itch_wasm"

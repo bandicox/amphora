@@ -3,7 +3,12 @@
 # mutable state; hosts call synchronous functions from their own threads.
 [workspace]
 resolver = "3"
-members = ["amphora-core", "uniffi-bindgen"]
+members = [
+    "amphora-core",
+    "amphora-plugin-proto",
+    "plugins/itch",
+    "uniffi-bindgen",
+]
 
 [workspace.package]
 edition = "2024"
@@ -12,6 +17,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+prost = { version = "0.14.6", default-features = false, features = ["std", "derive"] }
 uniffi = "=0.33.0"
 
 [profile.release]
@@ -20,3 +26,10 @@ codegen-units = 1
 # Keep the symbol table: UniFFI library mode reads its metadata from it (Linux
 # strips it with "symbols"); AGP strips the Android library when packaging.
 strip = "debuginfo"
+
+# Size-optimized profile for standalone wasm32-unknown-unknown guest plugins.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+strip = "symbols"
+panic = "abort"

@@ -420,10 +420,17 @@ fn commit_single_file(part: &Path, dest: &Path) -> Result<(), TransferError> {
 /// Commits `staging` into `dest`.
 /// - If `dest` does not exist, atomically renames `staging` -> `dest`.
 /// - If `dest` is a symlink (including a dangling symlink!), rejects to prevent symlink redirection.
-/// - If `dest` is an already-existing EMPTY directory (e.g. an ext4 `chattr +F` casefolded root
-///   pre-created by the Android host), preserves its inode by moving top-level entries inside it.
-/// - Otherwise swaps `dest` -> `.prev-archive-*`, moves `staging` -> `dest`, and deletes backup.
+/// - If `dest` is an already-existing directory (empty OR non-empty, e.g. an Android ext4 `chattr +F`
+///   casefolded game root across initial installs, updates, and repairs), preserves `dest`'s exact
+///   inode by swapping top-level entries inside it with `.prev-archive-*` rollback on failure.
+/// - Otherwise (e.g. a stray regular file at `dest`), swaps `dest` -> `.prev-archive-*`, moves
+///   `staging` -> `dest`, and deletes the backup.
 fn commit_dir(staging: &Path, dest: &Path) -> Result<(), TransferError> {
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let seq = ARCHIVE_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let backup = parent.join(format!(".prev-archive-{}-{stamp}-{seq}", std::process::id()));
+
     match fs::symlink_metadata(dest) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs::rename(staging, dest)?;
@@ -437,22 +444,53 @@ fn commit_dir(staging: &Path, dest: &Path) -> Result<(), TransferError> {
                     reason: "destination path is a symlink".to_owned(),
                 });
             }
-            if meta.is_dir() && fs::read_dir(dest)?.next().is_none() {
-                // Preserve pre-created empty dir inode (e.g. ext4 +F casefold flag).
-                for entry in fs::read_dir(staging)? {
-                    let entry = entry?;
-                    fs::rename(entry.path(), dest.join(entry.file_name()))?;
+            if meta.is_dir() {
+                let existing: Vec<std::ffi::OsString> =
+                    fs::read_dir(dest)?.collect::<io::Result<Vec<_>>>()?.into_iter().map(|e| e.file_name()).collect();
+                let mut moved_out: Vec<std::ffi::OsString> = Vec::with_capacity(existing.len());
+                if !existing.is_empty() {
+                    fs::DirBuilder::new().mode(0o700).create(&backup)?;
+                    for name in &existing {
+                        if let Err(err) = fs::rename(dest.join(name), backup.join(name)) {
+                            for prev in moved_out.into_iter().rev() {
+                                let _ = fs::rename(backup.join(&prev), dest.join(&prev));
+                            }
+                            let _ = remove_tree_best_effort(&backup);
+                            return Err(TransferError::from(err));
+                        }
+                        moved_out.push(name.clone());
+                    }
+                }
+                let incoming: Vec<std::ffi::OsString> = fs::read_dir(staging)?
+                    .collect::<io::Result<Vec<_>>>()?
+                    .into_iter()
+                    .map(|e| e.file_name())
+                    .collect();
+                let mut moved_in: Vec<std::ffi::OsString> = Vec::with_capacity(incoming.len());
+                for name in &incoming {
+                    if let Err(err) = fs::rename(staging.join(name), dest.join(name)) {
+                        for added in moved_in.into_iter().rev() {
+                            let _ = fs::rename(dest.join(&added), staging.join(&added));
+                        }
+                        for prev in moved_out.into_iter().rev() {
+                            let _ = fs::rename(backup.join(&prev), dest.join(&prev));
+                        }
+                        if backup.exists() {
+                            let _ = remove_tree_best_effort(&backup);
+                        }
+                        return Err(TransferError::from(err));
+                    }
+                    moved_in.push(name.clone());
                 }
                 let _ = fs::remove_dir(staging);
+                if !moved_out.is_empty() {
+                    let _ = remove_tree_best_effort(&backup);
+                }
                 return Ok(());
             }
         }
     }
 
-    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let seq = ARCHIVE_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let backup = parent.join(format!(".prev-archive-{}-{stamp}-{seq}", std::process::id()));
     fs::rename(dest, &backup)?;
     match fs::rename(staging, dest) {
         Ok(()) => {

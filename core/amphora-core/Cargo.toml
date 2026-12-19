@@ -12,12 +12,14 @@ crate-type = ["lib", "cdylib"]
 
 [dependencies]
 aes = "0.9.4"
+amphora-plugin-proto = { path = "../amphora-plugin-proto" }
 cbc = { version = "0.2.1", features = ["alloc"] }
 crc32fast = "1.5.6"
 ed25519-dalek = { version = "2.2.0", default-features = false }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend", "runtime_detection"] }
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "optimization"] }
 md-5 = "0.11.0"
+prost.workspace = true
 ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
@@ -26,6 +28,7 @@ sha2 = "0.11.3"
 tar = { version = "=0.4.46", default-features = false }
 thiserror = "2.0.21"
 uniffi.workspace = true
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]

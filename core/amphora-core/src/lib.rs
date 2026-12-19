@@ -8,6 +8,7 @@ uniffi::setup_scaffolding!();
 mod archive;
 mod crypto;
 mod fixes;
+mod plugin;
 mod recipe;
 mod runtime;
 mod settings;
@@ -24,6 +25,14 @@ pub use fixes::model::{
     RegistryHive, fix_has_actions, fix_matches_game, is_safe_relative_path, is_valid_scoped_ini_path, matching_fixes,
     merge_ini_bytes, merge_ini_text, sanitize_fix_actions, sanitize_fixes_for_target,
 };
+pub use plugin::runtime::{
+    InstalledPluginSummary, PluginAuthFieldInfo, PluginAuthPrompt, PluginCatalogFeed, PluginCatalogPage,
+    PluginGameInfo, PluginHttpClient, PluginHttpRequest, PluginHttpResponse, PluginKeyValue, PluginLaunchTargetInfo,
+    PluginRuntimeError, PluginSecretVault, PluginSessionConfig, PluginSessionStats, PluginStatusSnapshot,
+    PluginVariantInfo, TranscriptReplayReport, WasmInstallOutcome, WasmInstallRequest, WasmPluginRuntime,
+    WasmPluginSession, replay_plugin_transcript,
+};
+pub use plugin::storage::{PluginOpRecord, PluginOpState};
 pub use recipe::{
     Component, Recipe, RecipeError, component_from_slug, component_slug, parse_recipe_json,
     parse_recipe_json_for_target, serialize_recipe_json,
