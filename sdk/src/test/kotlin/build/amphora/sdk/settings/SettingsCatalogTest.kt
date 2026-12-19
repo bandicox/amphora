@@ -1,7 +1,13 @@
 package build.amphora.sdk.settings
 
+import build.amphora.core.RuntimeTarget
+import build.amphora.core.SettingLevel as CoreSettingLevel
+import build.amphora.core.SettingScope as CoreSettingScope
+import build.amphora.core.SettingValueKind
+import build.amphora.core.defaultSettingsCatalog
 import build.amphora.sdk.engine.Component
 import build.amphora.sdk.engine.InstallPhase
+import build.amphora.sdk.internal.settings.CoreSettingsBridge.toCore
 import build.amphora.sdk.internal.window.ScaleMode
 import build.amphora.sdk.library.BuiltinTool
 import build.amphora.sdk.session.LaunchStep
@@ -26,6 +32,70 @@ class SettingsCatalogTest {
         assertEquals(all.size, all.map { it.id }.toSet().size)
         for (spec in all) assertSame(spec, SettingsCatalog[spec.id])
         assertNull(SettingsCatalog["no.such.setting"])
+    }
+
+    @Test
+    fun `kotlin SettingsCatalog matches amphora-core default_settings_catalog 1-to-1`() {
+        val coreAll = defaultSettingsCatalog()
+        assertEquals("catalog count parity", coreAll.size, all.size)
+        assertEquals("catalog id order parity", coreAll.map { it.id }, all.map { it.id })
+        for ((kotlinSpec, coreSpec) in all.zip(coreAll)) {
+            assertEquals("${kotlinSpec.id} default", coreSpec.defaultValue, kotlinSpec.default)
+            assertEquals(
+                "${kotlinSpec.id} level",
+                when (kotlinSpec.level) {
+                    SettingLevel.Basic -> CoreSettingLevel.BASIC
+                    SettingLevel.Advanced -> CoreSettingLevel.ADVANCED
+                    SettingLevel.Developer -> CoreSettingLevel.DEVELOPER
+                },
+                coreSpec.level,
+            )
+            assertEquals(
+                "${kotlinSpec.id} scope",
+                when (kotlinSpec.scope) {
+                    SettingScope.Global -> CoreSettingScope.GLOBAL
+                    SettingScope.Game -> CoreSettingScope.GAME
+                    SettingScope.Both -> CoreSettingScope.BOTH
+                },
+                coreSpec.scope,
+            )
+            assertEquals("${kotlinSpec.id} requires", kotlinSpec.requires?.toCore(), coreSpec.requires)
+            assertEquals("${kotlinSpec.id} planned", kotlinSpec.planned, coreSpec.planned)
+            assertTrue(
+                "${kotlinSpec.id} must support Android in amphora-core",
+                RuntimeTarget.ANDROID_ARM64_BIONIC in coreSpec.platforms,
+            )
+            assertEquals("${kotlinSpec.id} title", coreSpec.doc.title, kotlinSpec.doc.title)
+            assertEquals("${kotlinSpec.id} summary", coreSpec.doc.summary, kotlinSpec.doc.summary)
+            assertEquals("${kotlinSpec.id} rationale", coreSpec.doc.rationale, kotlinSpec.doc.rationale)
+            assertEquals("${kotlinSpec.id} targets", coreSpec.targets, kotlinSpec.targets)
+            assertEquals(
+                "${kotlinSpec.id} visibleWhen",
+                coreSpec.visibleWhenId?.let { it to coreSpec.visibleWhenValue },
+                kotlinSpec.visibleWhen,
+            )
+            when (val kType = kotlinSpec.type) {
+                is SettingType.Choice -> {
+                    val cChoice = coreSpec.kind as SettingValueKind.Choice
+                    assertEquals(
+                        "${kotlinSpec.id} option keys",
+                        cChoice.options.map { it.key },
+                        kType.options.map { it.key },
+                    )
+                    assertEquals(
+                        "${kotlinSpec.id} option availability",
+                        cChoice.options.map { it.available },
+                        kType.options.map { it.available },
+                    )
+                }
+                SettingType.Toggle -> assertTrue("${kotlinSpec.id} toggle", coreSpec.kind is SettingValueKind.Toggle)
+                is SettingType.Text -> {
+                    val cText = coreSpec.kind as SettingValueKind.Text
+                    assertEquals("${kotlinSpec.id} multiline", cText.multiline, kType.multiline)
+                    assertEquals("${kotlinSpec.id} placeholder", cText.placeholder, kType.placeholder)
+                }
+            }
+        }
     }
 
     @Test

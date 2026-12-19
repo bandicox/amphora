@@ -184,6 +184,7 @@ private fun ReadyConfigBody(title: String, preview: LaunchPreview, onCopy: (Stri
                                 a.component.milestone,
                             )
                         is Availability.Planned -> stringResource(R.string.tag_planned)
+                        Availability.UnsupportedPlatform -> stringResource(R.string.tag_unsupported_platform)
                         Availability.Available -> stringResource(R.string.tag_available)
                     },
                     tone = Tone.Warn,

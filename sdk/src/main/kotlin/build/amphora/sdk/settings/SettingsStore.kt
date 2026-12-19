@@ -1,12 +1,11 @@
 package build.amphora.sdk.settings
 
-import build.amphora.sdk.internal.AmphoraJson
+import build.amphora.core.SettingsFileStore
 import build.amphora.sdk.internal.AmphoraLog
 import build.amphora.sdk.internal.AmphoraPaths
-import build.amphora.sdk.internal.io.writeTextAtomically
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
@@ -14,86 +13,91 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
-
-@Serializable
-internal data class SettingsFile(val format: Int = 1, val values: Map<String, String> = emptyMap())
 
 /**
- * The user's two layers on disk: `settings/global.json` and one file per game.
- * Loaded on first use, written atomically, one writer at a time. A file that
- * does not parse is moved aside (never silently overwritten) and treated as empty.
+ * The user's two layers on disk: `settings/global.json` and one file per game,
+ * persisted atomically via `amphora-core::SettingsFileStore` with corrupt-file
+ * quarantine (quarantining parse failures only, never transient read errors).
  */
-internal class SettingsStore(private val paths: AmphoraPaths, private val io: CoroutineContext) {
+internal class SettingsStore(
+    private val paths: AmphoraPaths,
+    private val io: CoroutineContext,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) {
+    private val coreStore = SettingsFileStore(paths.settings.path)
     private val mutex = Mutex()
-    private val loaded = ConcurrentHashMap<File, MutableStateFlow<Map<String, String>>>()
+    private val globalFlow = MutableStateFlow<Map<String, String>?>(null)
+    private val gameFlows = ConcurrentHashMap<String, MutableStateFlow<Map<String, String>>>()
 
-    fun global(): Flow<Map<String, String>> = observe(paths.globalSettings)
+    fun global(): Flow<Map<String, String>> = flow { emitAll(globalState()) }
 
-    fun game(gameId: String): Flow<Map<String, String>> = observe(paths.gameSettings(gameId))
+    fun game(gameId: String): Flow<Map<String, String>> = flow { emitAll(gameState(gameId)) }
 
-    suspend fun globalNow(): Map<String, String> = state(paths.globalSettings).value
+    suspend fun globalNow(): Map<String, String> = globalState().value
 
-    suspend fun gameNow(gameId: String): Map<String, String> = state(paths.gameSettings(gameId)).value
+    suspend fun gameNow(gameId: String): Map<String, String> = gameState(gameId).value
 
-    suspend fun updateGlobal(transform: (Map<String, String>) -> Map<String, String>) =
-        update(paths.globalSettings, transform)
-
-    suspend fun updateGame(gameId: String, transform: (Map<String, String>) -> Map<String, String>) =
-        update(paths.gameSettings(gameId), transform)
-
-    suspend fun deleteGame(gameId: String) {
-        val file = paths.gameSettings(gameId)
-        mutex.withLock {
-            withContext(io) { file.delete() }
-            loaded[file]?.value = emptyMap()
-        }
-    }
-
-    private fun observe(file: File): Flow<Map<String, String>> = flow { emitAll(state(file)) }
-
-    private suspend fun state(file: File): MutableStateFlow<Map<String, String>> {
-        loaded[file]?.let { return it }
-        val values = withContext(io) { read(file) }
-        return loaded.getOrPut(file) { MutableStateFlow(values) }
-    }
-
-    private suspend fun update(file: File, transform: (Map<String, String>) -> Map<String, String>) {
-        val state = state(file)
+    suspend fun updateGlobal(transform: (Map<String, String>) -> Map<String, String>) {
+        val state = globalState()
         mutex.withLock {
             val next = transform(state.value)
             if (next == state.value) return
-            withContext(io) {
-                if (next.isEmpty()) {
-                    file.delete()
-                } else {
-                    val json = AmphoraJson.encodeToString(
-                        SettingsFile.serializer(),
-                        SettingsFile(values = next.toSortedMap()),
-                    )
-                    writeTextAtomically(file, json)
-                }
+            // M6: keep disk write and in-memory StateFlow atomic even if caller scope cancels.
+            withContext(io + NonCancellable) {
+                coreStore.writeGlobal(next)
+                state.value = next
             }
-            state.value = next
         }
     }
 
-    private fun read(file: File): Map<String, String> {
-        if (!file.isFile) return emptyMap()
-        return try {
-            AmphoraJson.decodeFromString(SettingsFile.serializer(), file.readText()).values
-        } catch (e: SerializationException) {
-            quarantine(file, e)
-        } catch (e: IllegalArgumentException) {
-            quarantine(file, e)
+    suspend fun updateGame(gameId: String, transform: (Map<String, String>) -> Map<String, String>) {
+        val state = gameState(gameId)
+        mutex.withLock {
+            val next = transform(state.value)
+            if (next == state.value) return
+            withContext(io + NonCancellable) {
+                coreStore.writeGame(gameId, next)
+                state.value = next
+            }
         }
     }
 
-    private fun quarantine(file: File, e: Exception): Map<String, String> {
-        val aside = File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")
-        AmphoraLog.w("settings file $file is unreadable; moved to ${aside.name}", e)
-        file.renameTo(aside)
-        return emptyMap()
+    suspend fun deleteGame(gameId: String) {
+        mutex.withLock {
+            withContext(io + NonCancellable) {
+                coreStore.deleteGame(gameId)
+                gameFlows[gameId]?.value = emptyMap()
+            }
+        }
+    }
+
+    private suspend fun globalState(): MutableStateFlow<Map<String, String>> {
+        val existing = globalFlow.value
+        if (existing != null) return globalFlowHolder
+        // M5: propagate read errors instead of caching emptyMap() (which would let a later write overwrite intact files).
+        val loaded = withContext(io) {
+            val res = coreStore.readGlobal(nowMs())
+            res.quarantinedPath?.let { AmphoraLog.w("quarantined corrupt global settings to $it") }
+            res.values
+        }
+        mutex.withLock {
+            if (globalFlow.value == null) {
+                globalFlowHolder.value = loaded
+                globalFlow.value = loaded
+            }
+        }
+        return globalFlowHolder
+    }
+
+    private val globalFlowHolder = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    private suspend fun gameState(gameId: String): MutableStateFlow<Map<String, String>> {
+        gameFlows[gameId]?.let { return it }
+        val loaded = withContext(io) {
+            val res = coreStore.readGame(gameId, nowMs())
+            res.quarantinedPath?.let { AmphoraLog.w("quarantined corrupt game settings ($gameId) to $it") }
+            res.values
+        }
+        return gameFlows.getOrPut(gameId) { MutableStateFlow(loaded) }
     }
 }

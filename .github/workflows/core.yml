@@ -6,9 +6,9 @@ name: core
 on:
   push:
     branches: [main]
-    paths: ["core/**", "macos/**", ".github/workflows/core.yml", ".github/actions/setup-rust/**"]
+    paths: ["core/**", "macos/**", "fixes/**", ".github/workflows/core.yml", ".github/actions/setup-rust/**"]
   pull_request:
-    paths: ["core/**", "macos/**", ".github/workflows/core.yml", ".github/actions/setup-rust/**"]
+    paths: ["core/**", "macos/**", "fixes/**", ".github/workflows/core.yml", ".github/actions/setup-rust/**"]
   workflow_dispatch:
 
 concurrency:

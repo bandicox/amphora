@@ -1,9 +1,9 @@
 package build.amphora.sdk.engine
 
+import build.amphora.core.RecipeException
 import build.amphora.sdk.internal.AmphoraJson
 import build.amphora.sdk.settings.SettingsCatalog
 import java.io.File
-import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -11,16 +11,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecipeTest {
+    private val shaA = "a".repeat(64)
+    private val shaB = "b".repeat(64)
+
     @Test
     fun `parses a recipe with components by their serial names and fixes`() {
         val recipe = decode(
             """
             {
+              "target": "android-arm64-bionic",
               "id": "test-1",
+              "fixesSeq": 2,
               "runtime": {
                 "name": "amphora-wine-test",
                 "url": "https://example.invalid/amphora-wine-test.tar.xz",
-                "sha256": "00ff",
+                "sha256": "$shaA",
                 "size": 10,
                 "files": 2,
                 "bytes": 30
@@ -39,11 +44,12 @@ class RecipeTest {
         )
 
         assertEquals("test-1", recipe.id)
+        assertEquals(2, recipe.fixesSeq)
         assertEquals(
             RuntimeArtifact(
                 name = "amphora-wine-test",
                 url = "https://example.invalid/amphora-wine-test.tar.xz",
-                sha256 = "00ff",
+                sha256 = shaA,
                 size = 10,
                 files = 2,
                 bytes = 30,
@@ -51,7 +57,19 @@ class RecipeTest {
             recipe.runtime,
         )
         assertEquals("amphora-wine-test.tar.xz", recipe.runtime.archiveName)
-        assertEquals(Component.entries.toSet(), recipe.components)
+        assertEquals(
+            setOf(
+                Component.Wine,
+                Component.Fex,
+                Component.Dxvk,
+                Component.Vkd3d,
+                Component.Mesa,
+                Component.OpenGl,
+                Component.Audio,
+                Component.Media,
+            ),
+            recipe.components,
+        )
         val fix = recipe.fixes.single()
         assertEquals(FixMatch(exeName = "Game.exe"), fix.match)
         assertNull(fix.match.exeSha256)
@@ -60,12 +78,13 @@ class RecipeTest {
     }
 
     @Test
-    fun `fixes default to none and unknown keys are ignored`() {
+    fun `fixes default to none and unknown top-level keys or mismatched targets are rejected`() {
         val recipe = decode(
             """
             {
-              "id": "x", "comment": "for humans",
-              "runtime": { "name": "n", "url": "u", "sha256": "s", "size": 1, "files": 1, "bytes": 1, "extra": true },
+              "target": "android-arm64-bionic",
+              "id": "x",
+              "runtime": { "name": "n", "url": "https://example.invalid/n.tar.xz", "sha256": "$shaA", "size": 1, "files": 1, "bytes": 1 },
               "components": ["wine"]
             }
             """,
@@ -73,6 +92,34 @@ class RecipeTest {
         assertEquals(emptyList<GameFix>(), recipe.fixes)
         assertEquals(setOf(Component.Wine), recipe.components)
         assertNull("a recipe without mono offers none", recipe.mono)
+
+        // Unknown top-level key rejected (M4: deny_unknown_fields catches typos like "fixs")
+        assertThrows(RecipeException::class.java) {
+            decode(
+                """
+                {
+                  "target": "android-arm64-bionic",
+                  "id": "x",
+                  "fixs": [],
+                  "runtime": { "name": "n", "url": "https://example.invalid/n.tar.xz", "sha256": "$shaA", "size": 1, "files": 1, "bytes": 1 },
+                  "components": ["wine"]
+                }
+                """,
+            )
+        }
+        // macOS recipe rejected on Android host (M4)
+        assertThrows(RecipeException::class.java) {
+            decode(
+                """
+                {
+                  "target": "macos-arm64-darwin",
+                  "id": "x",
+                  "runtime": { "name": "n", "url": "https://example.invalid/n.tar.xz", "sha256": "$shaA", "size": 1, "files": 1, "bytes": 1 },
+                  "components": ["wine"]
+                }
+                """,
+            )
+        }
     }
 
     @Test
@@ -80,17 +127,18 @@ class RecipeTest {
         val recipe = decode(
             """
             {
+              "target": "android-arm64-bionic",
               "id": "x", "components": ["wine"],
-              "runtime": { "name": "n", "url": "u", "sha256": "s", "size": 1, "files": 1, "bytes": 1 },
+              "runtime": { "name": "n", "url": "https://example.invalid/n.tar.xz", "sha256": "$shaA", "size": 1, "files": 1, "bytes": 1 },
               "mono": {
                 "name": "wine-mono", "version": "1.2.3", "url": "https://example.invalid/m.tar.xz",
-                "sha256": "ab", "size": 10, "files": 2, "bytes": 30
+                "sha256": "$shaB", "size": 10, "files": 2, "bytes": 30
               }
             }
             """,
         )
         assertEquals(
-            AddonArtifact("wine-mono", "1.2.3", "https://example.invalid/m.tar.xz", "ab", 10, 2, 30),
+            AddonArtifact("wine-mono", "1.2.3", "https://example.invalid/m.tar.xz", shaB, 10, 2, 30),
             recipe.mono,
         )
         assertEquals("wine-mono-1.2.3", recipe.mono!!.root)
@@ -98,15 +146,26 @@ class RecipeTest {
 
     @Test
     fun `missing fields and unknown components are errors`() {
-        assertThrows(SerializationException::class.java) {
-            decode("""{ "id": "x", "components": ["wine"] }""")
+        assertThrows(RecipeException::class.java) {
+            decode("""{ "target": "android-arm64-bionic", "id": "x", "components": ["wine"] }""")
         }
-        assertThrows(SerializationException::class.java) {
+        assertThrows(RecipeException::class.java) {
             decode(
                 """
                 {
+                  "id": "x", "components": ["wine"],
+                  "runtime": { "name": "n", "url": "https://example.invalid/n.tar.xz", "sha256": "$shaA", "size": 1, "files": 1, "bytes": 1 }
+                }
+                """,
+            )
+        }
+        assertThrows(RecipeException::class.java) {
+            decode(
+                """
+                {
+                  "target": "android-arm64-bionic",
                   "id": "x", "components": ["dosbox"],
-                  "runtime": { "name": "n", "url": "u", "sha256": "s", "size": 1, "files": 1, "bytes": 1 }
+                  "runtime": { "name": "n", "url": "https://example.invalid/n.tar.xz", "sha256": "$shaA", "size": 1, "files": 1, "bytes": 1 }
                 }
                 """,
             )
@@ -191,7 +250,7 @@ class RecipeTest {
         )
     }
 
-    private fun decode(json: String): Recipe = AmphoraJson.decodeFromString(Recipe.serializer(), json.trimIndent())
+    private fun decode(json: String): Recipe = Recipe.parse(json.trimIndent())
 
     private fun shippedRecipeText(): String {
         // Unit tests run in the module directory; fall back to the repository root.

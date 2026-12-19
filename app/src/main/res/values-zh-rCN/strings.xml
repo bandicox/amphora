@@ -275,6 +275,7 @@
     <string name="config_label_inactive">改了但还不生效 · %1$d</string>
     <string name="tag_needs_component">需要 %1$s · %2$s</string>
     <string name="tag_planned">计划中</string>
+    <string name="tag_unsupported_platform">当前平台不支持</string>
     <string name="tag_available">可用</string>
 
     <!-- Runtime Panel -->
@@ -375,6 +376,7 @@
     <string name="editor_invalid_note">存储的值不合法，已忽略：%1$s</string>
     <string name="editor_needs_component_note">需要 %1$s（%2$s）：当前配方没有它，值会保存，但现在不起作用。</string>
     <string name="editor_planned_note">还没实现：%1$s。值会保存，实现后生效。</string>
+    <string name="editor_unsupported_platform_note">此平台不支持该设置。</string>
 
     <!-- Logs -->
     <string name="logs_title">日志</string>

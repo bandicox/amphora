@@ -536,6 +536,13 @@ private fun AvailabilityNote(item: ResolvedSetting) {
             )
             Spacer(Modifier.height(14.dp))
         }
+        Availability.UnsupportedPlatform -> {
+            Note(
+                stringResource(R.string.editor_unsupported_platform_note),
+                Tone.Warn,
+            )
+            Spacer(Modifier.height(14.dp))
+        }
     }
 }
 

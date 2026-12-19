@@ -1,67 +1,27 @@
 import Foundation
 
-/// Recipe pinned by the macOS host app or CLI (mirrors Android `Recipe` without Android-only fields).
-public struct MacRecipe: Codable, Sendable, Equatable {
-    public var id: String
-    public var channelSeq: UInt32
-    public var channelBaseUrl: String?
-    public var runtime: MacRuntimeArtifact
-    public var components: [String]
+public extension RuntimeArtifact {
+    var archiveName: String { "\(name).tar.xz" }
+}
 
-    public init(
-        id: String,
-        channelSeq: UInt32 = 0,
-        channelBaseUrl: String? = nil,
-        runtime: MacRuntimeArtifact,
-        components: [String] = ["wine"]
-    ) {
-        self.id = id
-        self.channelSeq = channelSeq
-        self.channelBaseUrl = channelBaseUrl
-        self.runtime = runtime
-        self.components = components
+public extension Recipe {
+    static func parse(json: String, expectedTarget: RuntimeTarget = .macosArm64Darwin) throws -> Recipe {
+        try parseRecipeJsonForTarget(json: json, expectedTarget: expectedTarget)
     }
 
-    public func toCoreBundledRef() -> BundledRuntimeRef {
+    static func parse(data: Data, expectedTarget: RuntimeTarget = .macosArm64Darwin) throws -> Recipe {
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw RecipeError.InvalidJson(detail: "recipe.json is not valid UTF-8")
+        }
+        return try parseRecipeJsonForTarget(json: text, expectedTarget: expectedTarget)
+    }
+
+    func toCoreBundledRef() -> BundledRuntimeRef {
         BundledRuntimeRef(
             recipeId: id,
             channelSeq: channelSeq,
-            artifact: runtime.toCore()
+            artifact: runtime
         )
-    }
-}
-
-/// JSON-codable mirror of `amphora-core`'s `RuntimeArtifact`.
-public struct MacRuntimeArtifact: Codable, Sendable, Equatable {
-    public var name: String
-    public var url: String
-    public var sha256: String
-    public var size: UInt64
-    public var files: UInt64
-    public var bytes: UInt64
-
-    public init(name: String, url: String, sha256: String, size: UInt64, files: UInt64, bytes: UInt64) {
-        self.name = name
-        self.url = url
-        self.sha256 = sha256
-        self.size = size
-        self.files = files
-        self.bytes = bytes
-    }
-
-    public var archiveName: String { "\(name).tar.xz" }
-
-    public func toCore() -> RuntimeArtifact {
-        RuntimeArtifact(name: name, url: url, sha256: sha256, size: size, files: files, bytes: bytes)
-    }
-
-    public init(core: RuntimeArtifact) {
-        self.name = core.name
-        self.url = core.url
-        self.sha256 = core.sha256
-        self.size = core.size
-        self.files = core.files
-        self.bytes = core.bytes
     }
 }
 
@@ -69,7 +29,7 @@ public struct MacRuntimeArtifact: Codable, Sendable, Equatable {
 public struct MacRuntimeUpdate: Sendable, Equatable {
     public let recipeId: String
     public let channelSeq: UInt32
-    public let runtime: MacRuntimeArtifact
+    public let runtime: RuntimeArtifact
     public let updatedAt: String
     public let notes: String?
 }
@@ -101,7 +61,7 @@ public struct MacInstallProgress: Sendable, Equatable {
 }
 
 public struct MacRuntimeSnapshot: Sendable, Equatable {
-    public let activeRecipe: MacRecipe
+    public let activeRecipe: Recipe
     public let source: RuntimeSourceKind
     public let installed: InstalledRuntimeInfo?
     public let canRollback: Bool
@@ -115,6 +75,8 @@ public struct MacHostPaths: Sendable, Equatable {
     public let runtimes: URL
     public let channel: URL
     public let downloads: URL
+    public let settings: URL
+    public let fixes: URL
     public let sideload: URL?
 
     public init(root: URL, sideload: URL? = nil) {
@@ -122,17 +84,22 @@ public struct MacHostPaths: Sendable, Equatable {
         self.runtimes = root.appendingPathComponent("runtimes", isDirectory: true)
         self.channel = root.appendingPathComponent("runtime-channel", isDirectory: true)
         self.downloads = root.appendingPathComponent("downloads", isDirectory: true)
+        self.settings = root.appendingPathComponent("settings", isDirectory: true)
+        self.fixes = root.appendingPathComponent("fixes", isDirectory: true)
         self.sideload = sideload
     }
 }
 
 public enum MacRuntimeError: Error, LocalizedError, Sendable {
+    case invalidTarget(expected: RuntimeTarget, actual: RuntimeTarget)
     case insufficientSpace(needed: UInt64, available: UInt64)
     case sessionBusy(String)
     case store(String)
 
     public var errorDescription: String? {
         switch self {
+        case let .invalidTarget(expected, actual):
+            return "Recipe target \(actual) does not match macOS host target \(expected)"
         case let .insufficientSpace(needed, available):
             return "Insufficient disk space (need \(needed) B, available \(available) B)"
         case let .sessionBusy(reason):
@@ -143,14 +110,14 @@ public enum MacRuntimeError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Headless macOS runtime manager — the second real host consuming `amphora-core` S1
-/// (`RuntimeStore` + `RuntimeChannelSession`) over UniFFI Swift 6 bindings.
+/// Headless macOS runtime manager — the second real host consuming `amphora-core` S1+S2
+/// (`Recipe`, `RuntimeStore`, `RuntimeChannelSession`) over UniFFI Swift 6 bindings.
 public actor MacRuntimeManager {
     public static let protocolVersion: UInt32 = 1
     public static let defaultHeadroomBytes: UInt64 = 512 * 1024 * 1024
 
     public let paths: MacHostPaths
-    public let bundledRecipe: MacRecipe
+    public let bundledRecipe: Recipe
 
     private let store: RuntimeStore
     private let channelClient: RuntimeChannelClient
@@ -162,7 +129,7 @@ public actor MacRuntimeManager {
     private let beforeStageHook: (@Sendable () async -> Void)?
     private let headroomBytes: UInt64
 
-    private var activeRecipe: MacRecipe
+    private var activeRecipe: Recipe
     private var source: RuntimeSourceKind = .bundled
     private var installed: InstalledRuntimeInfo?
     private var canRollback: Bool = false
@@ -171,7 +138,7 @@ public actor MacRuntimeManager {
     private var lifecycleBusy: Bool = false
 
     public init(
-        bundledRecipe: MacRecipe,
+        bundledRecipe: Recipe,
         paths: MacHostPaths,
         channelClient: RuntimeChannelClient = RuntimeChannelClient(),
         downloader: ResumableDownloader = ResumableDownloader(),
@@ -181,7 +148,13 @@ public actor MacRuntimeManager {
         nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000.0) },
         headroomBytes: UInt64 = MacRuntimeManager.defaultHeadroomBytes,
         beforeStageHook: (@Sendable () async -> Void)? = nil
-    ) {
+    ) throws {
+        guard bundledRecipe.target == .macosArm64Darwin else {
+            throw MacRuntimeError.invalidTarget(
+                expected: .macosArm64Darwin,
+                actual: bundledRecipe.target
+            )
+        }
         self.bundledRecipe = bundledRecipe
         self.activeRecipe = bundledRecipe
         self.paths = paths
@@ -223,13 +196,13 @@ public actor MacRuntimeManager {
            isNewer(activeChannel, than: bundledRecipe) {
             activeRecipe = recipeFromChannel(activeChannel)
             source = .channel
-            canRollback = store.inspectInstalled(artifact: bundledRecipe.runtime.toCore()) != nil
+            canRollback = store.inspectInstalled(artifact: bundledRecipe.runtime) != nil
         } else {
             activeRecipe = bundledRecipe
             source = .bundled
             canRollback = false
         }
-        installed = store.inspectInstalled(artifact: activeRecipe.runtime.toCore())
+        installed = store.inspectInstalled(artifact: activeRecipe.runtime)
         recomputeAvailableUpdate()
         return snapshot()
     }
@@ -262,7 +235,7 @@ public actor MacRuntimeManager {
     public func checkForUpdates(force: Bool = true) async -> MacUpdateCheckResult {
         let now = nowMs()
         let outcome = await channelClient.sync(
-            baseUrl: bundledRecipe.channelBaseUrl,
+            baseUrl: bundledRecipe.shaderCacheUrl,
             channelDir: paths.channel.path,
             target: .macosArm64Darwin,
             protocolVersion: MacRuntimeManager.protocolVersion,
@@ -299,7 +272,7 @@ public actor MacRuntimeManager {
         let ticket = store.ticketForArtifact(
             recipeId: current.id,
             channelSeq: current.channelSeq,
-            artifact: current.runtime.toCore()
+            artifact: current.runtime
         )
         let info = try await installTicket(ticket, keepExtra: [], onProgress: onProgress)
         installed = info
@@ -347,13 +320,13 @@ public actor MacRuntimeManager {
             }
         } catch {
             store.discardTicket(ticket: ticket)
-            installed = store.inspectInstalled(artifact: activeRecipe.runtime.toCore())
+            installed = store.inspectInstalled(artifact: activeRecipe.runtime)
             return .failed(error.localizedDescription)
         }
 
         if await sessionBusy() {
             store.discardTicket(ticket: ticket)
-            installed = store.inspectInstalled(artifact: activeRecipe.runtime.toCore())
+            installed = store.inspectInstalled(artifact: activeRecipe.runtime)
             return .busy("Cannot switch runtime while a session is running")
         }
 
@@ -362,18 +335,18 @@ public actor MacRuntimeManager {
             let nextRecipe = recipeFromChannel(promoted)
             activeRecipe = nextRecipe
             source = .channel
-            canRollback = store.inspectInstalled(artifact: bundledRecipe.runtime.toCore()) != nil
+            canRollback = store.inspectInstalled(artifact: bundledRecipe.runtime) != nil
             installed = staged
             cleanDownloadParts(keepPartName: "\(nextRecipe.runtime.archiveName).part")
             recomputeAvailableUpdate()
             return .switched(recipeId: nextRecipe.id, runtimeName: nextRecipe.runtime.name)
         } catch RuntimeStoreError.Busy {
             store.discardTicket(ticket: ticket)
-            installed = store.inspectInstalled(artifact: activeRecipe.runtime.toCore())
+            installed = store.inspectInstalled(artifact: activeRecipe.runtime)
             return .busy("Another runtime store operation is already in progress")
         } catch {
             store.discardTicket(ticket: ticket)
-            installed = store.inspectInstalled(artifact: activeRecipe.runtime.toCore())
+            installed = store.inspectInstalled(artifact: activeRecipe.runtime)
             return .failed(error.localizedDescription)
         }
     }
@@ -415,7 +388,7 @@ public actor MacRuntimeManager {
 
     /// Verifies the active runtime directory on disk (regular payload files only, excluding manifest & symlinks).
     public func verify() -> VerifyReport {
-        store.verifyInstalled(artifact: activeRecipe.runtime.toCore())
+        store.verifyInstalled(artifact: activeRecipe.runtime)
     }
 
     /// Removes all installed runtimes, clears active channel override, and deletes partial downloads.
@@ -451,7 +424,7 @@ public actor MacRuntimeManager {
             await hook()
         }
 
-        let target = MacRuntimeArtifact(core: ticket.artifact)
+        let target = ticket.artifact
         let local = sideloadedArchive(for: target)
         let part = partialFile(for: target)
         cleanStale(targetName: target.name, keepExtra: keepExtra, keepPartName: part.lastPathComponent)
@@ -513,7 +486,7 @@ public actor MacRuntimeManager {
     private func cleanStale(targetName: String, keepExtra: [String], keepPartName: String?) {
         var keep = Set<String>([targetName])
         keep.formUnion(keepExtra)
-        if source == .channel && store.inspectInstalled(artifact: bundledRecipe.runtime.toCore()) != nil {
+        if source == .channel && store.inspectInstalled(artifact: bundledRecipe.runtime) != nil {
             keep.insert(bundledRecipe.runtime.name)
         }
         _ = try? store.cleanStale(keepNames: Array(keep))
@@ -533,7 +506,7 @@ public actor MacRuntimeManager {
         }
     }
 
-    private func sideloadedArchive(for target: MacRuntimeArtifact) -> URL? {
+    private func sideloadedArchive(for target: RuntimeArtifact) -> URL? {
         guard let dir = paths.sideload else { return nil }
         let candidate = dir.appendingPathComponent(target.archiveName)
         guard FileManager.default.fileExists(atPath: candidate.path),
@@ -543,7 +516,7 @@ public actor MacRuntimeManager {
         return candidate
     }
 
-    private func partialFile(for target: MacRuntimeArtifact) -> URL {
+    private func partialFile(for target: RuntimeArtifact) -> URL {
         paths.downloads.appendingPathComponent("\(target.archiveName).part")
     }
 
@@ -560,7 +533,7 @@ public actor MacRuntimeManager {
         availableUpdate = cached.flatMap { isNewer($0, than: activeRecipe) ? toUpdate($0) : nil }
     }
 
-    private func isNewer(_ candidate: ChannelRuntimeManifest, than current: MacRecipe) -> Bool {
+    private func isNewer(_ candidate: ChannelRuntimeManifest, than current: Recipe) -> Bool {
         isRuntimeUpdateNewer(
             candidateSeq: candidate.channelSeq,
             candidateId: candidate.id,
@@ -571,13 +544,17 @@ public actor MacRuntimeManager {
         )
     }
 
-    private func recipeFromChannel(_ channel: ChannelRuntimeManifest) -> MacRecipe {
-        MacRecipe(
+    private func recipeFromChannel(_ channel: ChannelRuntimeManifest) -> Recipe {
+        Recipe(
+            target: channel.target,
             id: channel.id,
             channelSeq: channel.channelSeq,
-            channelBaseUrl: bundledRecipe.channelBaseUrl,
-            runtime: MacRuntimeArtifact(core: channel.runtime),
-            components: channel.components
+            fixesSeq: bundledRecipe.fixesSeq,
+            shaderCacheUrl: bundledRecipe.shaderCacheUrl,
+            runtime: channel.runtime,
+            mono: bundledRecipe.mono,
+            components: channel.components.compactMap { componentFromSlug(slug: $0) },
+            fixes: bundledRecipe.fixes
         )
     }
 
@@ -585,7 +562,7 @@ public actor MacRuntimeManager {
         MacRuntimeUpdate(
             recipeId: channel.id,
             channelSeq: channel.channelSeq,
-            runtime: MacRuntimeArtifact(core: channel.runtime),
+            runtime: channel.runtime,
             updatedAt: channel.updatedAt,
             notes: channel.notes
         )

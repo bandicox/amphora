@@ -17,14 +17,23 @@ struct AmphoraCli {
         """
         Usage: amphora-cli <command> --recipe <recipe.json> --data-dir <dir> [--sideload-dir <dir>] [--channel-url <url>]
 
-        Commands:
-          status     Recover store and print active runtime status
+        Runtime commands:
+          status     Inspect active runtime status without mutating staging files
           check      Check signed runtime channel for updates (--force to bypass 6h TTL)
           install    Install active runtime (sideload or resumable HTTP download)
           update     Apply cached verified OTA update (transactional, retains N-1)
           rollback   Roll back from channel override to bundled runtime offline
           verify     Verify installed runtime files and total bytes on disk
           uninstall  Remove installed runtimes and partial downloads
+
+        Settings & fixes commands:
+          settings list
+          settings get <id> [--game-id <id> --exe-name <name> --exe-sha256 <sha> --steam-app-id <id>]
+          settings set <id> <value> [--game-id <id> --exe-name <name> --exe-sha256 <sha> --steam-app-id <id>]
+          settings reset <id> [--game-id <id> --exe-name <name> --exe-sha256 <sha> --steam-app-id <id>]
+          settings resolve [--game-id <id> --exe-name <name> --exe-sha256 <sha> --steam-app-id <id>]
+          fixes sync [--force]
+          fixes match --game-id <id> [--exe-name <name> --exe-sha256 <sha> --steam-app-id <id>]
         """
     }
 
@@ -39,26 +48,63 @@ struct AmphoraCli {
         var sideloadPath: String?
         var channelUrlOverride: String?
         var force = false
+        var gameId: String?
+        var exeName = ""
+        var exeSha256 = ""
+        var steamAppId: UInt64?
+        var positionals: [String] = []
 
         var i = 1
+        var afterDoubleDash = false
+        func requireValue(_ flag: String) throws -> String {
+            i += 1
+            guard i < args.count else {
+                throw CliError("Missing value for \(flag)")
+            }
+            return args[i]
+        }
+
         while i < args.count {
-            switch args[i] {
+            let arg = args[i]
+            if afterDoubleDash {
+                positionals.append(arg)
+                i += 1
+                continue
+            }
+            if arg == "--" {
+                afterDoubleDash = true
+                i += 1
+                continue
+            }
+            switch arg {
             case "--recipe":
-                i += 1
-                recipePath = i < args.count ? args[i] : nil
+                recipePath = try requireValue("--recipe")
             case "--data-dir":
-                i += 1
-                dataDirPath = i < args.count ? args[i] : nil
+                dataDirPath = try requireValue("--data-dir")
             case "--sideload-dir":
-                i += 1
-                sideloadPath = i < args.count ? args[i] : nil
+                sideloadPath = try requireValue("--sideload-dir")
             case "--channel-url":
-                i += 1
-                channelUrlOverride = i < args.count ? args[i] : nil
+                channelUrlOverride = try requireValue("--channel-url")
             case "--force":
                 force = true
+            case "--game-id":
+                gameId = try requireValue("--game-id")
+            case "--exe-name":
+                exeName = try requireValue("--exe-name")
+            case "--exe-sha256":
+                exeSha256 = try requireValue("--exe-sha256")
+            case "--steam-app-id":
+                let raw = try requireValue("--steam-app-id")
+                guard let parsed = UInt64(raw) else {
+                    throw CliError("Invalid --steam-app-id: \(raw)")
+                }
+                steamAppId = parsed
             default:
-                throw CliError("Unknown argument: \(args[i])")
+                // Allow unknown `--...` tokens only as the <value> of `settings set <id> <value>` (e.g. `wine.args`).
+                if arg.hasPrefix("--") && !(command == "settings" && positionals.count == 2 && positionals.first == "set") {
+                    throw CliError("Unknown argument: \(arg)")
+                }
+                positionals.append(arg)
             }
             i += 1
         }
@@ -68,16 +114,33 @@ struct AmphoraCli {
         }
 
         let recipeData = try Data(contentsOf: URL(fileURLWithPath: recipePath))
-        var recipe = try JSONDecoder().decode(MacRecipe.self, from: recipeData)
+        var recipe = try Recipe.parse(data: recipeData)
         if let channelUrlOverride {
-            recipe.channelBaseUrl = channelUrlOverride
+            recipe.shaderCacheUrl = channelUrlOverride
         }
 
         let paths = MacHostPaths(
             root: URL(fileURLWithPath: dataDirPath, isDirectory: true),
             sideload: sideloadPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         )
-        let manager = MacRuntimeManager(bundledRecipe: recipe, paths: paths)
+        let manager = try MacRuntimeManager(bundledRecipe: recipe, paths: paths)
+
+        if command == "settings" || command == "fixes" {
+            let snap = await manager.inspectState()
+            let settingsMgr = try MacSettingsManager(bundledRecipe: recipe, paths: paths)
+            await settingsMgr.setActiveComponents(snap.activeRecipe.components)
+            _ = await settingsMgr.loadCachedFixesSnapshot()
+            let game = gameId.map {
+                GameIdentity(gameId: $0, exeSha256: exeSha256, exeName: exeName, detectedAppId: steamAppId)
+            }
+            if command == "settings" {
+                try await runSettingsCommand(positionals: positionals, game: game, manager: settingsMgr)
+            } else {
+                try await runFixesCommand(positionals: positionals, force: force, game: game, manager: settingsMgr)
+            }
+            return
+        }
+
         // M5: read-only commands (`status`, `verify`) inspect without sweeping another process's staging/pending.
         let snap: MacRuntimeSnapshot
         if command == "status" || command == "verify" {
@@ -153,6 +216,133 @@ struct AmphoraCli {
 
         default:
             throw CliError("Unknown command: \(command)\n\(usage())")
+        }
+    }
+
+    private static func runSettingsCommand(
+        positionals: [String],
+        game: GameIdentity?,
+        manager: MacSettingsManager
+    ) async throws {
+        guard let sub = positionals.first else {
+            throw CliError("Missing settings subcommand (list|get|set|reset|resolve)")
+        }
+        switch sub {
+        case "list":
+            let resolved = try await manager.resolveGlobal()
+            for item in resolved.items {
+                print("\(item.specId)\t\(availabilityLabel(item.availability))\t\(item.value)")
+            }
+
+        case "get":
+            guard positionals.count >= 2 else { throw CliError("Usage: settings get <id>") }
+            let id = positionals[1]
+            let resolved: ResolvedSettings
+            if let game {
+                resolved = try await manager.resolveGame(game)
+            } else {
+                resolved = try await manager.resolveGlobal()
+            }
+            guard let item = resolved.items.first(where: { $0.specId == id }) else {
+                throw CliError("Unknown setting: \(id)")
+            }
+            print("\(item.specId)=\(item.value) source=\(sourceLabel(item.source)) availability=\(availabilityLabel(item.availability))")
+
+        case "set":
+            guard positionals.count == 3 else { throw CliError("Usage: settings set <id> <value>") }
+            let id = positionals[1]
+            let value = positionals[2]
+            let res: SettingsMutationResult
+            if let game {
+                res = try await manager.setGame(game, id: id, value: value)
+            } else {
+                res = try await manager.setGlobal(id: id, value: value)
+            }
+            if let err = res.error {
+                throw CliError("\(err.code): \(err.detail)")
+            }
+            print("ok \(id)=\(value)")
+
+        case "reset":
+            guard positionals.count >= 2 else { throw CliError("Usage: settings reset <id>") }
+            let id = positionals[1]
+            let res: SettingsMutationResult
+            if let game {
+                res = try await manager.setGame(game, id: id, value: nil)
+            } else {
+                res = try await manager.setGlobal(id: id, value: nil)
+            }
+            if let err = res.error {
+                throw CliError("\(err.code): \(err.detail)")
+            }
+            print("reset \(id)")
+
+        case "resolve":
+            let resolved: ResolvedSettings
+            if let game {
+                resolved = try await manager.resolveGame(game)
+            } else {
+                resolved = try await manager.resolveGlobal()
+            }
+            for item in resolved.items where item.modified {
+                print("\(item.specId)=\(item.value) source=\(sourceLabel(item.source))")
+            }
+
+        default:
+            throw CliError("Unknown settings subcommand: \(sub)")
+        }
+    }
+
+    private static func runFixesCommand(
+        positionals: [String],
+        force: Bool,
+        game: GameIdentity?,
+        manager: MacSettingsManager
+    ) async throws {
+        guard let sub = positionals.first else {
+            throw CliError("Missing fixes subcommand (sync|match)")
+        }
+        switch sub {
+        case "sync":
+            let outcome = await manager.syncFixes(force: force)
+            switch outcome.status {
+            case .updated, .upToDate, .ttlSkip, .notFound:
+                let fixes = await manager.activeFixes()
+                let src = await manager.hasOtaFixesSnapshot() ? "ota" : "bundled"
+                print("status=\(outcome.statusCode) count=\(fixes.count) source=\(src)")
+            default:
+                throw CliError("fixes sync failed: \(outcome.statusCode)")
+            }
+
+        case "match":
+            guard let game else { throw CliError("fixes match requires --game-id <id>") }
+            let matched = try await manager.matchingFixes(for: game)
+            print("count=\(matched.count)")
+            for fix in matched {
+                let kv = fix.values.keys.sorted().map { "\($0)=\(fix.values[$0] ?? "")" }.joined(separator: ",")
+                print("source=\(fix.source) reason=\(fix.reason) values=\(kv)")
+            }
+
+        default:
+            throw CliError("Unknown fixes subcommand: \(sub)")
+        }
+    }
+
+    private static func sourceLabel(_ source: ValueSource) -> String {
+        switch source {
+        case .default: return "default"
+        case .global: return "global"
+        case .fix: return "fix"
+        case .game: return "game"
+        }
+    }
+
+    private static func availabilityLabel(_ availability: SettingAvailability) -> String {
+        switch availability {
+        case .available: return "available"
+        case .unsupportedPlatform: return "unsupported_platform"
+        case let .needsComponent(component): return "needs_\(componentSlug(component: component))"
+        case .planned: return "planned"
         }
     }
 }

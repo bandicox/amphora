@@ -279,7 +279,23 @@ mod tests {
              98135ef9ea67ebeddba394040e125a5f9a38a15ff6ac45376c34b6beb016f800",
         )
         .unwrap();
-        assert!(verify_ed25519(golden_pk, macos_msg, macos_sig));
+        assert!(verify_ed25519(golden_pk.clone(), macos_msg, macos_sig));
+
+        let fixes_msg = canonical_channel_message(
+            "fixes",
+            "all",
+            "v1",
+            &"56".repeat(32),
+            2048,
+            "2026-12-10T07:00:00Z",
+            "2027-01-09T07:00:00Z",
+        );
+        let fixes_sig = decode_hex(
+            "7c27e8c561e4b9e056800e0feb26a9159a4a1fae0e7f8bb92d60c2a77eba8c70\
+             c145bfd5b8c6fee2313f282704f7c41b58ca589a8698276e65a5061845a09305",
+        )
+        .unwrap();
+        assert!(verify_ed25519(golden_pk, fixes_msg, fixes_sig));
 
         // Production key verification against historical signed payload
         let prod = default_trusted_public_keys().pop().unwrap();

@@ -22,6 +22,7 @@ import build.amphora.core.RuntimeTarget
 import build.amphora.core.TrustedPublicKey
 import build.amphora.core.WglInfo as CoreWglInfo
 import build.amphora.core.channelSyncStatusCode
+import build.amphora.core.componentFromSlug
 import build.amphora.core.defaultTrustedPublicKeys
 import build.amphora.sdk.engine.AddonArtifact
 import build.amphora.sdk.engine.Component
@@ -38,7 +39,11 @@ import build.amphora.sdk.engine.RuntimeUpdate
 import build.amphora.sdk.engine.WglInfo
 import build.amphora.sdk.engine.WineInfo
 import build.amphora.sdk.internal.AmphoraLog
+import build.amphora.sdk.internal.settings.CoreSettingsBridge.toSdk
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -49,10 +54,46 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 /**
  * Thin Android host adapter over `amphora-core` S1 (`RuntimeStore` and
  * `RuntimeChannelSession`): maps between `:sdk`'s public Kotlin data classes
- * and UniFFI records, and drives Sans-I/O HTTP fetches over [SignedChannelStore.httpGet].
+ * and UniFFI records, and provides bounded HTTP GET transport for Sans-I/O channels.
  */
 internal object CoreRuntimeBridge {
     internal const val PROTOCOL_VERSION: UInt = 1u
+    private const val CONNECT_TIMEOUT_MS: Int = 4_000
+    private const val READ_TIMEOUT_MS: Int = 8_000
+
+    internal data class HttpResponse(val code: Int, val bytes: ByteArray)
+
+    internal fun httpGet(url: String, maxBytes: Int): HttpResponse {
+        val conn =
+            (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Amphora-SDK/1")
+                setRequestProperty("Accept", "application/json")
+            }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            if (stream == null) return HttpResponse(code, ByteArray(0))
+            val out = ByteArrayOutputStream()
+            stream.use { input ->
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) error("response exceeds $maxBytes bytes")
+                    out.write(buf, 0, n)
+                }
+            }
+            return HttpResponse(code, out.toByteArray())
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     internal data class ChannelSyncResult(val status: ChannelSyncStatus, val manifest: ChannelRuntimeManifest?) {
         val statusCode: String get() = channelSyncStatusCode(status)
@@ -116,7 +157,7 @@ internal object CoreRuntimeBridge {
         force: Boolean,
         nowMs: Long = System.currentTimeMillis(),
         protocol: UInt = PROTOCOL_VERSION,
-        httpGet: (url: String, maxBytes: Int) -> SignedChannelStore.HttpResponse = SignedChannelStore::httpGet,
+        httpGet: (url: String, maxBytes: Int) -> HttpResponse = CoreRuntimeBridge::httpGet,
     ): ChannelSyncResult {
         val session = RuntimeChannelSession(
             ChannelSyncConfig(
@@ -253,15 +294,5 @@ internal object CoreRuntimeBridge {
         notes = notes,
     )
 
-    private fun parseComponent(slug: String): Component? = when (slug) {
-        "wine" -> Component.Wine
-        "fex" -> Component.Fex
-        "dxvk" -> Component.Dxvk
-        "vkd3d" -> Component.Vkd3d
-        "mesa" -> Component.Mesa
-        "opengl" -> Component.OpenGl
-        "audio" -> Component.Audio
-        "media" -> Component.Media
-        else -> null
-    }
+    private fun parseComponent(slug: String): Component? = componentFromSlug(slug)?.toSdk()
 }

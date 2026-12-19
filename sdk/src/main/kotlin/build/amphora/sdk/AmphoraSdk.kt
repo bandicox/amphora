@@ -12,7 +12,6 @@ import build.amphora.sdk.engine.Recipe
 import build.amphora.sdk.engine.RedistManager
 import build.amphora.sdk.engine.RuntimeManager
 import build.amphora.sdk.engine.RuntimeSource
-import build.amphora.sdk.internal.AmphoraJson
 import build.amphora.sdk.internal.AmphoraLog
 import build.amphora.sdk.internal.AmphoraPaths
 import build.amphora.sdk.internal.engine.Downloader
@@ -20,7 +19,7 @@ import build.amphora.sdk.internal.io.emptyTrash
 import build.amphora.sdk.internal.io.moveToTrashAndDelete
 import build.amphora.sdk.internal.session.ScreenSize
 import build.amphora.sdk.internal.session.SessionPlanner
-import build.amphora.sdk.internal.settings.GameFixSync
+import build.amphora.sdk.internal.settings.CoreSettingsBridge
 import build.amphora.sdk.library.Game
 import build.amphora.sdk.library.GameLibrary
 import build.amphora.sdk.logs.LogStore
@@ -29,6 +28,7 @@ import build.amphora.sdk.settings.SettingsCatalog
 import build.amphora.sdk.settings.SettingsRepository
 import build.amphora.sdk.settings.SettingsStore
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -80,9 +80,17 @@ public class AmphoraSdk private constructor(context: Context) {
             store = startupRecovery.first,
         )
 
+    private val initialFixesReady = CompletableDeferred<Unit>()
+
     /** The settings catalog, the user's global and per-game layers, and resolution (13 §2). */
     public val settings: SettingsRepository =
-        SettingsRepository(SettingsStore(paths, io), bundledRecipe, context = app, recipeFlow = activeRecipe)
+        SettingsRepository(
+            SettingsStore(paths, io),
+            bundledRecipe,
+            context = app,
+            recipeFlow = activeRecipe,
+            initialFixesReady = initialFixesReady,
+        )
 
     /** Wine Mono for .NET Framework programs: optional, installed on demand, outside the runtime. */
     public val mono: MonoManager =
@@ -179,19 +187,34 @@ public class AmphoraSdk private constructor(context: Context) {
     init {
         scope.launch {
             withContext(io) {
+                try {
+                    val cachedFixes =
+                        CoreSettingsBridge.loadCachedFixes(paths.fixes, minChannelSeq = bundledRecipe.fixesSeq)
+                    if (cachedFixes != null) {
+                        settings.updateOtaFixes(cachedFixes)
+                    }
+                } finally {
+                    initialFixesReady.complete(Unit)
+                }
                 probedGpu
                 emptyTrash(paths.trash)
-                val fixesStamp = GameFixSync.bundledStamp(bundledRecipe)
-                val cachedFixes = GameFixSync.loadCached(paths.fixes, bundledStamp = fixesStamp)
-                if (cachedFixes.isNotEmpty()) {
-                    settings.updateExtraFixes(cachedFixes)
-                }
             }
             sessions.housekeeping()
             withContext(io) {
-                val fixesStamp = GameFixSync.bundledStamp(bundledRecipe)
-                val outcome = GameFixSync.sync(bundledRecipe.shaderCacheUrl, paths.fixes, bundledStamp = fixesStamp)
-                if (outcome.fixes != null) settings.updateExtraFixes(outcome.fixes)
+                val outcome =
+                    CoreSettingsBridge.syncFixes(
+                        bundledRecipe.shaderCacheUrl,
+                        paths.fixes,
+                        minChannelSeq = bundledRecipe.fixesSeq,
+                    )
+                if (outcome.fixes != null) {
+                    settings.updateOtaFixes(outcome.fixes)
+                } else if (outcome.status == "up_to_date") {
+                    // Re-read disk cache so a floor purge reverts cleanly to bundled fixes.
+                    settings.updateOtaFixes(
+                        CoreSettingsBridge.loadCachedFixes(paths.fixes, minChannelSeq = bundledRecipe.fixesSeq),
+                    )
+                }
             }
             runtime.syncChannelInBackground()
         }
@@ -224,7 +247,7 @@ public class AmphoraSdk private constructor(context: Context) {
             context.assets.open(RECIPE_ASSET).use { it.readBytes().decodeToString() }
 
         private fun parseRecipe(text: String): Recipe {
-            val recipe = AmphoraJson.decodeFromString(Recipe.serializer(), text)
+            val recipe = Recipe.parse(text)
             AmphoraLog.i("recipe ${recipe.id}, runtime ${recipe.runtime.name}")
             return recipe
         }

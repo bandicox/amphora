@@ -74,7 +74,7 @@ internal class SessionPlanner(
     ): Plan {
         val playGame = (target as? LaunchTarget.Play)?.game
         val scopeGame = playGame ?: (target as? LaunchTarget.Tool)?.game
-        val rawResolved = settings.resolve(scopeGame)
+        val (rawResolved, scopeMatchingRules) = settings.resolveWithFixes(scopeGame)
         val (resolved, gameModeNote) = applyAndroidGameModeDefaults(rawResolved, gameMode())
         val prefixId = scopeGame?.prefixId ?: Game.DEFAULT_PREFIX
         val prefixDir = paths.prefix(prefixId)
@@ -120,8 +120,7 @@ internal class SessionPlanner(
         if (installScriptRegistry.isNotEmpty()) {
             appliedFixNotes += "installscript(reg=${installScriptRegistry.size})"
         }
-        val matchingRules =
-            playGame?.let { settings.matchingFixes(it, config.steamAppId) }.orEmpty()
+        val matchingRules = if (playGame != null) scopeMatchingRules else emptyList()
         val fixRegistryEntries = GameFixActions.toLaunchRegistryEntries(matchingRules)
         val fixIniPatches = matchingRules.flatMap { it.iniPatches }
         val command: List<String>

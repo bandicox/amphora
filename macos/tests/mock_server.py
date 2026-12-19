@@ -11,6 +11,7 @@ Serves files under --root with:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.server
 import pathlib
 import re
@@ -97,6 +98,23 @@ def make_handler(root: pathlib.Path):
                 return
 
             data = f.read_bytes()
+            query = urllib.parse.parse_qs(parsed.query)
+            expected_sha = (query.get("sha") or [None])[0]
+            if expected_sha is not None:
+                actual_sha = hashlib.sha256(data).hexdigest()
+                if actual_sha != expected_sha.lower():
+                    next_meta = f.with_name(f.stem + ".meta.json.next")
+                    if next_meta.is_file():
+                        next_meta.replace(f.with_name(f.stem + ".meta.json"))
+                    body = b'{"error":"digest_mismatch"}'
+                    self.send_response(409)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
             total = len(data)
             range_hdr = self.headers.get("Range")
             if range_hdr:

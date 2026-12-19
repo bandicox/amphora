@@ -1115,6 +1115,8 @@ private fun SettingRow(
                             tone = Tone.Warn,
                         )
                         is Availability.Planned -> Tag(stringResource(R.string.tag_planned), tone = Tone.Info)
+                        Availability.UnsupportedPlatform ->
+                            Tag(stringResource(R.string.tag_unsupported_platform), tone = Tone.Warn)
                         Availability.Available -> Unit
                     }
                     if (item.invalid.isNotEmpty()) {

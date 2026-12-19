@@ -125,7 +125,7 @@ internal fun MutableList<SettingSpec>.addWindowsSettings() {
                 placeholder = "Auto (steam_appid.txt)",
                 placeholderRes = R.string.amphora_set_appid_placeholder,
                 check = { v ->
-                    val positiveId = v.all(Char::isDigit) && v.length <= 10 && (v.toLongOrNull() ?: 0L) > 0L
+                    val positiveId = v.all { it in '0'..'9' } && v.length <= 10 && (v.toLongOrNull() ?: 0L) > 0L
                     if (v.isEmpty() || v == "none" || positiveId) {
                         null
                     } else {

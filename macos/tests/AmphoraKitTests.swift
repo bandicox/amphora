@@ -23,7 +23,7 @@ struct AmphoraKitTests {
             let cliBin = args[3]
 
             try await runAll(baseUrl: baseUrl, serveRoot: serveRoot, workDir: workDir, cliBin: cliBin)
-            print("ALL AmphoraKit macOS S1 E2E tests PASSED (11/11)")
+            print("ALL AmphoraKit macOS S1+S2 E2E tests PASSED (16/16)")
         } catch {
             fputs("AmphoraKitTests FAILED: \(error)\n", stderr)
             Foundation.exit(1)
@@ -36,7 +36,7 @@ struct AmphoraKitTests {
 
         // 1. ResumableDownloader B3.1 tests
         try await testDownloaderB31(baseUrl: baseUrl, serveRoot: serveRoot, workDir: workDir)
-        print("[PASS] 1/9 ResumableDownloader B3.1 (206 resume, bad Content-Range, unexpected 206, overflow)")
+        print("[PASS] 1/16 ResumableDownloader B3.1 (206 resume, bad Content-Range, unexpected 206, overflow)")
 
         // 2. Build real macOS ustar .tar.xz runtime archives WITH relative symlinks
         let rt29Name = "amphora-macos-wine-12.0-r29"
@@ -63,11 +63,13 @@ struct AmphoraKitTests {
         try Data("x".utf8).write(to: strayStaging.appendingPathComponent("junk"))
         try Data("y".utf8).write(to: strayTrash.appendingPathComponent("junk"))
 
-        let bundledRecipe = MacRecipe(
+        let bundledRecipe = Recipe(
+            target: .macosArm64Darwin,
             id: "2026.12-mac-r29",
             channelSeq: 29,
-            channelBaseUrl: baseUrl,
-            runtime: MacRuntimeArtifact(
+            fixesSeq: 5,
+            shaderCacheUrl: baseUrl,
+            runtime: RuntimeArtifact(
                 name: rt29Name,
                 url: "\(baseUrl)/files/\(rt29Name).tar.xz",
                 sha256: rt29Meta.sha256,
@@ -75,14 +77,42 @@ struct AmphoraKitTests {
                 files: rt29Meta.files,
                 bytes: rt29Meta.bytes
             ),
-            components: ["wine", "fex", "kosmickrisp", "dxmt", "mullion"]
+            mono: nil,
+            components: [.wine, .fex, .kosmicKrisp, .dxmt, .mullion],
+            fixes: [
+                GameFix(
+                    matchRule: FixMatch(exeSha256: nil, exeName: "Hades.exe", steamAppId: 1_145_360),
+                    platforms: [],
+                    values: [
+                        "wine.locale": "ja_JP",
+                        "input.touch": "always",
+                    ],
+                    reason: "Bundled cross-platform fix with Android-only touch setting",
+                    source: "bundled-test",
+                    registry: [],
+                    iniPatches: [],
+                    exeRewrite: nil,
+                    addons: []
+                ),
+                GameFix(
+                    matchRule: FixMatch(exeSha256: nil, exeName: "AndroidOnly.exe", steamAppId: nil),
+                    platforms: [.androidArm64Bionic],
+                    values: ["fex.tso": "off"],
+                    reason: "Android-only fix must be excluded on macOS",
+                    source: "bundled-test",
+                    registry: [],
+                    iniPatches: [],
+                    exeRewrite: nil,
+                    addons: []
+                ),
+            ]
         )
 
         let busyState = BusyFlag()
         let clockState = ClockBox(nowMs)
         let raceHook = HookBox()
 
-        let manager = MacRuntimeManager(
+        let manager = try MacRuntimeManager(
             bundledRecipe: bundledRecipe,
             paths: paths,
             downloader: ResumableDownloader(attempts: 1),
@@ -100,7 +130,7 @@ struct AmphoraKitTests {
         try expect(!FileManager.default.fileExists(atPath: strayTrash.path), "stray trash must be deleted")
         try expect(initialSnap.source == .bundled, "expected bundled source")
         try expect(initialSnap.installed == nil, "expected missing runtime initially")
-        print("[PASS] 2/9 Startup recover() sweeps .staging-* and .trash-* leftovers")
+        print("[PASS] 2/16 Startup recover() sweeps .staging-* and .trash-* leftovers")
 
         // 3. Fresh HTTP install + macOS relative symlinks + manifest fields + verify()
         let installed29 = try await manager.install()
@@ -117,7 +147,7 @@ struct AmphoraKitTests {
         let verify29 = await manager.verify()
         try expect(verify29.ok, "verify29 failed: \(verify29)")
         try expect(verify29.foundFiles == rt29Meta.files, "expected \(rt29Meta.files) regular files, got \(verify29.foundFiles)")
-        print("[PASS] 3/9 Fresh HTTP install preserves macOS relative symlinks and verify() counts payload files only")
+        print("[PASS] 3/16 Fresh HTTP install preserves macOS relative symlinks and verify() counts payload files only")
 
         // 4. Signed OTA check + sessionBusy guard + transactional v29 -> v30 upgrade retaining N-1
         let rt30Archive = sideloadDir.appendingPathComponent("\(rt30Name).tar.xz")
@@ -155,7 +185,7 @@ struct AmphoraKitTests {
         try expect(snap30.source == .channel && snap30.canRollback, "expected channel + canRollback")
         try expect(snap30.availableUpdate == nil, "availableUpdate should clear when up to date")
         try expect(FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt29Name).path), "N-1 bundled runtime must remain")
-        print("[PASS] 4/9 Signed OTA v29 -> v30 upgrade, sessionBusy guard, N-1 retention")
+        print("[PASS] 4/16 Signed OTA v29 -> v30 upgrade, sessionBusy guard, N-1 retention")
 
         // 5. Cached-manifest race: channel jumps to r32 while r31 is staging -> r31 commits & r32 stays available!
         let rt31Archive = sideloadDir.appendingPathComponent("\(rt31Name).tar.xz")
@@ -214,12 +244,12 @@ struct AmphoraKitTests {
         try expect(snap31.availableUpdate?.recipeId == "2026.12-mac-r32", "r32 must immediately surface as availableUpdate")
         try expect(FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt31Name).path), "r31 dir missing")
         try expect(!FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt32Name).path), "r32 must not be on disk")
-        print("[PASS] 5/9 Cached-manifest race commits exact staged r31 and surfaces r32 immediately")
+        print("[PASS] 5/16 Cached-manifest race commits exact staged r31 and surfaces r32 immediately")
 
         // 6. Offline survival past expiresAt + expired remote rejection
         let futureMs: Int64 = 1_830_000_000_000 // year 2027-12 (well past defaultExpiresAt)
         clockState.set(futureMs)
-        let restarted = MacRuntimeManager(
+        let restarted = try MacRuntimeManager(
             bundledRecipe: bundledRecipe,
             paths: paths,
             downloader: ResumableDownloader(attempts: 1),
@@ -234,7 +264,7 @@ struct AmphoraKitTests {
             throw TestFailure("expected failed(rejected_expired), got \(expiredCheck)")
         }
         clockState.set(nowMs)
-        print("[PASS] 6/9 Active channel survives offline past expiresAt; expired remote manifest rejected")
+        print("[PASS] 6/16 Active channel survives offline past expiresAt; expired remote manifest rejected")
 
         // 7. Cross-target rejection (android manifest served on macOS endpoint)
         try serveSignedMacChannel(
@@ -253,7 +283,7 @@ struct AmphoraKitTests {
         guard case let .failed(ctCode) = crossTargetCheck, ctCode.hasPrefix("rejected_") else {
             throw TestFailure("expected cross-target rejection, got \(crossTargetCheck)")
         }
-        print("[PASS] 7/9 Cross-target android manifest rejected on macOS channel (\(ctCode))")
+        print("[PASS] 7/16 Cross-target android manifest rejected on macOS channel (\(ctCode))")
 
         // 8. Offline N-1 rollback back to bundled r29 (remove sideload archives first)
         try? FileManager.default.removeItem(at: rt30Archive)
@@ -272,11 +302,12 @@ struct AmphoraKitTests {
         let snapRb = await manager.snapshot()
         try expect(snapRb.source == .bundled && !snapRb.canRollback, "expected bundled after rollback")
         try expect(!FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt31Name).path), "superseded r31 must be reclaimed")
-        print("[PASS] 8/9 Offline N-1 rollback restores bundled r29 and reclaims r31")
+        print("[PASS] 8/16 Offline N-1 rollback restores bundled r29 and reclaims r31")
 
-        // 9. Compiled amphora-cli binary E2E check (`status` & `verify`)
+        // 9. Compiled amphora-cli binary E2E check (`status`, `verify`, `uninstall`) using unified Recipe JSON
         let recipeFile = workDir.appendingPathComponent("recipe.json")
-        try JSONEncoder().encode(bundledRecipe).write(to: recipeFile)
+        let recipeJson = try serializeRecipeJson(recipe: bundledRecipe)
+        try Data(recipeJson.utf8).write(to: recipeFile)
         let statusOut = try runProcess(cliBin, [
             "status",
             "--recipe", recipeFile.path,
@@ -296,7 +327,7 @@ struct AmphoraKitTests {
         ])
         try expect(uninstallOut.contains("uninstalled"), "unexpected cli uninstall: \(uninstallOut)")
         try expect(!FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt29Name).path), "uninstall must remove read-only runtime dir")
-        print("[PASS] 9/11 amphora-cli status, verify & uninstall pass end-to-end")
+        print("[PASS] 9/16 amphora-cli status, verify & uninstall pass end-to-end")
 
         // 10. H3: Fresh install -> direct OTA upgrade (bundled never installed) refuses rollback safely
         let freshData = workDir.appendingPathComponent("host-fresh-h3", isDirectory: true)
@@ -315,7 +346,7 @@ struct AmphoraKitTests {
             runtimeName: rt30Name,
             meta: freshRt30Meta
         )
-        let freshMgr = MacRuntimeManager(
+        let freshMgr = try MacRuntimeManager(
             bundledRecipe: bundledRecipe,
             paths: MacHostPaths(root: freshData, sideload: freshSideload),
             downloader: ResumableDownloader(attempts: 1),
@@ -338,7 +369,7 @@ struct AmphoraKitTests {
         let afterRbSnap = await freshMgr.snapshot()
         try expect(afterRbSnap.source == .channel && afterRbSnap.activeRecipe.id == "2026.12-mac-r30", "H3: active channel must stay intact")
         try expect(FileManager.default.fileExists(atPath: freshData.appendingPathComponent("runtimes/\(rt30Name)").path), "H3: r30 dir must stay intact")
-        print("[PASS] 10/11 H3 fresh-install direct OTA upgrade refuses rollback safely without deleting active runtime")
+        print("[PASS] 10/16 H3 fresh-install direct OTA upgrade refuses rollback safely without deleting active runtime")
 
         // 11. Cross-repo golden Ed25519 signature vectors (asserted identically across Py, TS, Rust, Kotlin, Swift)
         let goldenPk = hexToData("fafec48f84e32f7bb99ca13cfc136b7faa6b0543977d7752820e58246dffcd74")
@@ -348,7 +379,277 @@ struct AmphoraKitTests {
         let macosMsg = Data("amphora-channel-v1\nruntime\nmacos-arm64-darwin\np1\n\(String(repeating: "34", count: 32))\n1024\n2026-12-10T07:00:00Z\n2027-01-09T07:00:00Z".utf8)
         let macosSig = hexToData("544013d4e5cd9be7ec52fb93f55c75aec1cc17f3b6bb7089b886fbad6dd9f07a98135ef9ea67ebeddba394040e125a5f9a38a15ff6ac45376c34b6beb016f800")
         try expect(verifyEd25519(publicKey: goldenPk, message: macosMsg, signature: macosSig), "macos golden vector failed")
-        print("[PASS] 11/11 Cross-repo golden amphora-channel-v1 Ed25519 vectors verified")
+        let fixesMsg = Data("amphora-channel-v1\nfixes\nall\nv1\n\(String(repeating: "56", count: 32))\n2048\n2026-12-10T07:00:00Z\n2027-01-09T07:00:00Z".utf8)
+        let fixesSig = hexToData("7c27e8c561e4b9e056800e0feb26a9159a4a1fae0e7f8bb92d60c2a77eba8c70c145bfd5b8c6fee2313f282704f7c41b58ca589a8698276e65a5061845a09305")
+        try expect(verifyEd25519(publicKey: goldenPk, message: fixesMsg, signature: fixesSig), "fixes golden vector failed")
+        print("[PASS] 11/16 Cross-repo golden amphora-channel-v1 Ed25519 vectors (runtime + fixes) verified")
+
+        // 12. S2 Unified Recipe parser roundtrip + missing-target rejection + cross-target MacRuntimeManager guard
+        let reparsed = try Recipe.parse(json: recipeJson)
+        try expect(reparsed == bundledRecipe, "Recipe serialize/parse roundtrip mismatch")
+        do {
+            _ = try Recipe.parse(json: "{\"id\":\"no-target\",\"runtime\":{\"name\":\"x\",\"url\":\"u\",\"sha256\":\"a\",\"size\":1,\"files\":1,\"bytes\":1},\"components\":[\"wine\"]}")
+            throw TestFailure("expected Recipe.parse to reject missing target")
+        } catch is RecipeError {}
+        let androidRecipe = Recipe(
+            target: .androidArm64Bionic,
+            id: bundledRecipe.id,
+            channelSeq: bundledRecipe.channelSeq,
+            fixesSeq: bundledRecipe.fixesSeq,
+            shaderCacheUrl: bundledRecipe.shaderCacheUrl,
+            runtime: bundledRecipe.runtime,
+            mono: nil,
+            components: [.wine],
+            fixes: []
+        )
+        do {
+            _ = try MacRuntimeManager(bundledRecipe: androidRecipe, paths: paths)
+            throw TestFailure("expected MacRuntimeManager to reject Android recipe")
+        } catch MacRuntimeError.invalidTarget {}
+        do {
+            _ = try MacSettingsManager(bundledRecipe: androidRecipe, paths: paths)
+            throw TestFailure("expected MacSettingsManager to reject Android recipe")
+        } catch MacRuntimeError.invalidTarget {}
+        print("[PASS] 12/16 Unified Recipe parser roundtrip, missing-target & cross-target guards")
+
+        // 13. S2 macOS SettingsCatalog, UnsupportedPlatform gating, D15 4-layer precedence & SettingsFileStore quarantine
+        let s2Root = workDir.appendingPathComponent("s2-settings", isDirectory: true)
+        let s2Paths = MacHostPaths(root: s2Root)
+        let settingsClock = ClockBox(nowMs)
+        let settingsMgr = try MacSettingsManager(
+            bundledRecipe: bundledRecipe,
+            paths: s2Paths,
+            trustedKeys: [pubKey],
+            nowMs: { settingsClock.get() }
+        )
+        let catalog = await settingsMgr.catalog
+        try expect(catalog.count == 54, "expected 54 catalog settings, got \(catalog.count)")
+
+        // Android-only settings report .unsupportedPlatform on macOS and reject writes
+        let initialGlobal = try await settingsMgr.resolveGlobal()
+        let touchItem = initialGlobal.items.first { $0.specId == "input.touch" }
+        try expect(touchItem?.availability == .unsupportedPlatform, "input.touch must be unsupportedPlatform on macOS")
+        let glExtItem = initialGlobal.items.first { $0.specId == "gl.oldExtensions" }
+        try expect(glExtItem?.availability == .unsupportedPlatform, "gl.oldExtensions must be unsupportedPlatform on macOS")
+        let fexTsoItem = initialGlobal.items.first { $0.specId == "fex.tso" }
+        try expect(fexTsoItem?.availability == .available, "fex.tso must be available on macOS")
+
+        let touchReject = try await settingsMgr.setGlobal(id: "input.touch", value: "always")
+        try expect(touchReject.error?.code == .unsupportedPlatform, "setGlobal on Android-only setting must fail with unsupportedPlatform")
+        let gameOnlyReject = try await settingsMgr.setGlobal(id: "wine.args", value: "--foo")
+        try expect(gameOnlyReject.error?.code == .gameOnly, "setGlobal on game-only setting must fail with gameOnly")
+
+        // D15 4-layer precedence: Default < Global < Per-Game Fix < User Per-Game
+        let hades = GameIdentity(gameId: "hades-1", exeSha256: "", exeName: "Hades.exe", detectedAppId: 1_145_360)
+        // Bundled fix had input.touch + wine.locale=ja_JP; macOS sanitization must drop input.touch and keep wine.locale=ja_JP
+        let bundledMatches = try await settingsMgr.matchingFixes(for: hades)
+        try expect(bundledMatches.count == 1, "expected 1 bundled match for Hades")
+        try expect(bundledMatches[0].values == ["wine.locale": "ja_JP"], "macOS bundled fix must strip input.touch, got \(bundledMatches[0].values)")
+        let androidOnlyMatches = try await settingsMgr.matchingFixes(
+            for: GameIdentity(gameId: "ao", exeSha256: "", exeName: "AndroidOnly.exe", detectedAppId: nil)
+        )
+        try expect(androidOnlyMatches.isEmpty, "Android-only platform fix must not match on macOS")
+
+        let setGlobalRes = try await settingsMgr.setGlobal(id: "wine.locale", value: "zh_CN")
+        try expect(setGlobalRes.error == nil, "setGlobal wine.locale=zh_CN failed: \(String(describing: setGlobalRes.error))")
+        let resolvedWithFix = try await settingsMgr.resolveGame(hades)
+        let localeFromFix = resolvedWithFix.items.first { $0.specId == "wine.locale" }!
+        try expect(localeFromFix.value == "ja_JP", "fix must beat global (D15)")
+        try expect(localeFromFix.fixOverridesGlobal, "fixOverridesGlobal must be true")
+        guard case .fix = localeFromFix.source else { throw TestFailure("expected .fix source, got \(localeFromFix.source)") }
+
+        let setGameRes = try await settingsMgr.setGame(hades, id: "wine.locale", value: "en_US")
+        try expect(setGameRes.error == nil, "setGame wine.locale=en_US failed")
+        let resolvedWithGame = try await settingsMgr.resolveGame(hades)
+        let localeFromGame = resolvedWithGame.items.first { $0.specId == "wine.locale" }!
+        try expect(localeFromGame.value == "en_US" && localeFromGame.source == .game, "game layer must beat fix (D15)")
+
+        // Corrupt global.json quarantined automatically (with path surfaced)
+        try Data("{corrupt".utf8).write(to: s2Paths.settings.appendingPathComponent("global.json"))
+        let afterCorrupt = try await settingsMgr.globalValues()
+        try expect(afterCorrupt.isEmpty, "corrupt global.json must fall back to empty map")
+        let quarantined = s2Paths.settings.appendingPathComponent("global.json.corrupt-\(nowMs)")
+        try expect(FileManager.default.fileExists(atPath: quarantined.path), "corrupt global.json must be quarantined")
+        try expect(await settingsMgr.lastQuarantinedFile() == quarantined.path, "quarantined path must be surfaced")
+        print("[PASS] 13/16 macOS SettingsCatalog, UnsupportedPlatform gating, D15 precedence & quarantine")
+
+        // 14. S2 Signed /v1/fixes/v1 OTA sync, H1 fixesSeq floor, ?sha= 409 single retry, per-target filtering, downgrade & expiry
+        // H1: live seq=5 <= bundled fixesSeq=5 must NOT overwrite bundled fixes!
+        try serveSignedFixesChannel(
+            serveRoot: serveRoot,
+            privKey: privKey,
+            bodyString: "{\"channelSeq\":5,\"updatedAt\":\"2026-12-18T10:00:00Z\",\"fixes\":[]}",
+            channelSeq: 5,
+            updatedAt: "2026-12-18T10:00:00Z",
+            expiresAt: defaultExpiresAt
+        )
+        let floorCheck = await settingsMgr.syncFixes(force: true)
+        try expect(floorCheck.statusCode == "up_to_date", "H1: equal seq=5 must stay up_to_date, got \(floorCheck.statusCode)")
+        try expect(!(await settingsMgr.hasOtaFixesSnapshot()), "H1: equal seq must keep bundled fixes active")
+        try expect((try await settingsMgr.matchingFixes(for: hades)).count == 1, "H1: bundled Hades fix must remain intact")
+        let otaFixes1Json = """
+        {
+          "channelSeq": 10,
+          "updatedAt": "2026-12-19T10:00:00Z",
+          "fixes": [
+            {
+              "match": { "steamAppId": 1145360 },
+              "values": { "fex.tso": "off", "wine.sync": "wineserver", "input.touch": "always" },
+              "reason": "OTA cross-platform fix",
+              "source": "ota-v10"
+            },
+            {
+              "match": { "exeName": "MacSpecial.exe" },
+              "platforms": ["macos-arm64-darwin"],
+              "values": { "wine.sync": "wineserver" },
+              "reason": "macOS-specific fix",
+              "source": "ota-v10-mac"
+            },
+            {
+              "match": { "exeName": "TouchOnly.exe" },
+              "values": { "input.touch": "always" },
+              "reason": "Android touch-only fix",
+              "source": "ota-v10-android"
+            }
+          ]
+        }
+        """
+        // Stage a stale meta + newer body so first ?sha= request hits 409, server swaps to valid meta, retry succeeds!
+        try serveSignedFixesChannelWith409Retry(
+            serveRoot: serveRoot,
+            privKey: privKey,
+            staleBodyString: "{\"channelSeq\":9,\"updatedAt\":\"2026-12-18T10:00:00Z\",\"fixes\":[]}",
+            staleSeq: 9,
+            staleUpdatedAt: "2026-12-18T10:00:00Z",
+            freshBodyString: otaFixes1Json,
+            freshSeq: 10,
+            freshUpdatedAt: "2026-12-19T10:00:00Z",
+            expiresAt: defaultExpiresAt
+        )
+        let sync10 = await settingsMgr.syncFixes(force: true)
+        try expect(sync10.statusCode == "updated", "expected updated after 409 retry, got \(sync10.statusCode)")
+        try expect(sync10.snapshot?.channelSeq == 10, "expected channelSeq 10")
+        let otaActive = await settingsMgr.activeFixes()
+        try expect(otaActive.count == 2, "TouchOnly.exe must be filtered out on macOS, got \(otaActive.count)")
+        let hadesOta = try await settingsMgr.matchingFixes(for: hades)
+        try expect(hadesOta.count == 1 && hadesOta[0].values == ["fex.tso": "off", "wine.sync": "wineserver"], "unexpected Hades OTA values: \(hadesOta)")
+
+        // Downgrade (channelSeq 8 < 10) rejected while keeping v10 active
+        try serveSignedFixesChannel(
+            serveRoot: serveRoot,
+            privKey: privKey,
+            bodyString: "{\"channelSeq\":8,\"updatedAt\":\"2026-12-17T10:00:00Z\",\"fixes\":[]}",
+            channelSeq: 8,
+            updatedAt: "2026-12-17T10:00:00Z",
+            expiresAt: defaultExpiresAt
+        )
+        let downgradeRes = await settingsMgr.syncFixes(force: true)
+        try expect(downgradeRes.statusCode == "rejected_downgrade", "expected rejected_downgrade, got \(downgradeRes.statusCode)")
+        try expect((await settingsMgr.activeFixes()).count == 2, "downgrade must not disturb cached v10")
+
+        // Offline survival past expiresAt + expired remote rejection
+        settingsClock.set(futureMs)
+        let offlineLoaded = await settingsMgr.loadCachedFixesSnapshot()
+        try expect(offlineLoaded?.channelSeq == 10 && offlineLoaded?.fixes.count == 2, "cached fixes must survive offline past expiresAt")
+        let expiredFixesSync = await settingsMgr.syncFixes(force: true)
+        try expect(expiredFixesSync.statusCode == "rejected_expired", "expired remote fixes must be rejected, got \(expiredFixesSync.statusCode)")
+        settingsClock.set(nowMs)
+        print("[PASS] 14/16 Signed /v1/fixes/v1 sync, ?sha= 409 retry, macOS filtering, anti-downgrade & offline survival")
+
+        // 15. S2 Full-snapshot semantics: verified empty OTA replaces bundled; tamper or stamp bump restores bundled
+        try serveSignedFixesChannel(
+            serveRoot: serveRoot,
+            privKey: privKey,
+            bodyString: "{\"channelSeq\":11,\"updatedAt\":\"2026-12-19T11:00:00Z\",\"fixes\":[]}",
+            channelSeq: 11,
+            updatedAt: "2026-12-19T11:00:00Z",
+            expiresAt: defaultExpiresAt
+        )
+        let emptySync = await settingsMgr.syncFixes(force: true)
+        try expect(emptySync.statusCode == "updated", "expected updated for empty OTA snapshot, got \(emptySync.statusCode)")
+        try expect(await settingsMgr.hasOtaFixesSnapshot(), "hasOtaFixesSnapshot must be true for verified empty OTA")
+        try expect((await settingsMgr.activeFixes()).isEmpty, "verified empty OTA MUST replace bundled fixes, not fall back")
+        try expect((try await settingsMgr.matchingFixes(for: hades)).isEmpty, "Hades must have 0 matches under empty OTA")
+
+        // Cold restart loads verified empty OTA snapshot from disk and STILL does not fall back to bundled
+        let settingsRestarted = try MacSettingsManager(
+            bundledRecipe: bundledRecipe,
+            paths: s2Paths,
+            trustedKeys: [pubKey],
+            nowMs: { nowMs }
+        )
+        let cachedEmpty = await settingsRestarted.loadCachedFixesSnapshot()
+        try expect(cachedEmpty != nil && cachedEmpty!.fixes.isEmpty, "cold restart must preserve verified empty OTA")
+        try expect((await settingsRestarted.activeFixes()).isEmpty, "cold restart empty OTA must override bundled")
+
+        // Bumped bundled fixesSeq (app upgrade catches up to seq 11) purges stale OTA and restores bundled fixes
+        var upgradedRecipe = bundledRecipe
+        upgradedRecipe.id = "2026.12-mac-r30"
+        upgradedRecipe.channelSeq = 30
+        upgradedRecipe.fixesSeq = 11
+        let settingsUpgraded = try MacSettingsManager(
+            bundledRecipe: upgradedRecipe,
+            paths: s2Paths,
+            trustedKeys: [pubKey],
+            nowMs: { nowMs }
+        )
+        try expect(await settingsUpgraded.loadCachedFixesSnapshot() == nil, "fixesSeq catch-up must purge stale OTA cache")
+        try expect((await settingsUpgraded.activeFixes()).count == 1, "fixesSeq catch-up must fall back to bundled fixes")
+        print("[PASS] 15/16 Full-snapshot empty OTA override + cold restart + fixesSeq catch-up purge")
+
+        // 16. Compiled amphora-cli S2 commands (`settings list/set/get/resolve/reset` incl. `--` values & `fixes match`)
+        let cliS2Data = workDir.appendingPathComponent("cli-s2-data", isDirectory: true)
+        let listOut = try runProcess(cliBin, [
+            "settings", "list",
+            "--recipe", recipeFile.path,
+            "--data-dir", cliS2Data.path,
+        ])
+        try expect(listOut.contains("input.touch\tunsupported_platform\t"), "cli settings list missing input.touch unsupported_platform")
+        try expect(listOut.contains("fex.tso\tavailable\t"), "cli settings list missing fex.tso available")
+
+        let setOut = try runProcess(cliBin, [
+            "settings", "set", "wine.locale", "zh_CN",
+            "--recipe", recipeFile.path,
+            "--data-dir", cliS2Data.path,
+        ])
+        try expect(setOut.contains("ok wine.locale=zh_CN"), "unexpected cli set output: \(setOut)")
+
+        // L7: setting values starting with `--` (e.g. wine.args) works cleanly
+        let argsOut = try runProcess(cliBin, [
+            "settings", "set", "wine.args", "--fullscreen -dx11",
+            "--recipe", recipeFile.path,
+            "--data-dir", cliS2Data.path,
+            "--game-id", "hades-1",
+        ])
+        try expect(argsOut.contains("ok wine.args=--fullscreen -dx11"), "cli must accept -- values for wine.args: \(argsOut)")
+
+        let getFixOut = try runProcess(cliBin, [
+            "settings", "get", "wine.locale",
+            "--recipe", recipeFile.path,
+            "--data-dir", cliS2Data.path,
+            "--game-id", "hades-1",
+            "--exe-name", "Hades.exe",
+            "--steam-app-id", "1145360",
+        ])
+        try expect(getFixOut.contains("wine.locale=ja_JP source=fix"), "expected fix layer to beat global in cli get: \(getFixOut)")
+
+        let matchOut = try runProcess(cliBin, [
+            "fixes", "match",
+            "--recipe", recipeFile.path,
+            "--data-dir", cliS2Data.path,
+            "--game-id", "hades-1",
+            "--exe-name", "Hades.exe",
+            "--steam-app-id", "1145360",
+        ])
+        try expect(matchOut.contains("count=1") && matchOut.contains("wine.locale=ja_JP") && !matchOut.contains("input.touch"), "unexpected cli fixes match: \(matchOut)")
+
+        let resetOut = try runProcess(cliBin, [
+            "settings", "reset", "wine.locale",
+            "--recipe", recipeFile.path,
+            "--data-dir", cliS2Data.path,
+        ])
+        try expect(resetOut.contains("reset wine.locale"), "unexpected cli reset: \(resetOut)")
+        print("[PASS] 16/16 amphora-cli S2 settings & fixes commands pass end-to-end")
     }
 
     private static func testDownloaderB31(baseUrl: String, serveRoot: URL, workDir: URL) async throws {
@@ -541,6 +842,90 @@ struct AmphoraKitTests {
         try FileManager.default.createDirectory(at: channelDir, withIntermediateDirectories: true)
         try bodyData.write(to: channelDir.appendingPathComponent("p1.json"))
         try Data(metaString.utf8).write(to: channelDir.appendingPathComponent("p1.meta.json"))
+    }
+
+    private static func buildSignedFixesMeta(
+        privKey: Curve25519.Signing.PrivateKey,
+        bodyData: Data,
+        channelSeq: UInt32,
+        updatedAt: String,
+        expiresAt: String
+    ) throws -> Data {
+        let sha = SHA256.hash(data: bodyData).map { String(format: "%02x", $0) }.joined()
+        let canonical = "amphora-channel-v1\nfixes\nall\nv1\n\(sha)\n\(bodyData.count)\n\(updatedAt)\n\(expiresAt)"
+        let sig = try privKey.signature(for: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+        let metaString = """
+        {
+          "kind": "fixes",
+          "target": "all",
+          "slot": "v1",
+          "channelSeq": \(channelSeq),
+          "sha256": "\(sha)",
+          "size": \(bodyData.count),
+          "updatedAt": "\(updatedAt)",
+          "expiresAt": "\(expiresAt)",
+          "signature": "\(sig)",
+          "keyId": "\(testKeyId)"
+        }
+        """
+        return Data(metaString.utf8)
+    }
+
+    private static func serveSignedFixesChannel(
+        serveRoot: URL,
+        privKey: Curve25519.Signing.PrivateKey,
+        bodyString: String,
+        channelSeq: UInt32,
+        updatedAt: String,
+        expiresAt: String
+    ) throws {
+        let bodyData = Data(bodyString.utf8)
+        let metaData = try buildSignedFixesMeta(
+            privKey: privKey,
+            bodyData: bodyData,
+            channelSeq: channelSeq,
+            updatedAt: updatedAt,
+            expiresAt: expiresAt
+        )
+        let fixesDir = serveRoot.appendingPathComponent("v1/fixes", isDirectory: true)
+        try FileManager.default.createDirectory(at: fixesDir, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: fixesDir.appendingPathComponent("v1.meta.json.next"))
+        try bodyData.write(to: fixesDir.appendingPathComponent("v1.json"))
+        try metaData.write(to: fixesDir.appendingPathComponent("v1.meta.json"))
+    }
+
+    private static func serveSignedFixesChannelWith409Retry(
+        serveRoot: URL,
+        privKey: Curve25519.Signing.PrivateKey,
+        staleBodyString: String,
+        staleSeq: UInt32,
+        staleUpdatedAt: String,
+        freshBodyString: String,
+        freshSeq: UInt32,
+        freshUpdatedAt: String,
+        expiresAt: String
+    ) throws {
+        let staleData = Data(staleBodyString.utf8)
+        let freshData = Data(freshBodyString.utf8)
+        let staleMeta = try buildSignedFixesMeta(
+            privKey: privKey,
+            bodyData: staleData,
+            channelSeq: staleSeq,
+            updatedAt: staleUpdatedAt,
+            expiresAt: expiresAt
+        )
+        let freshMeta = try buildSignedFixesMeta(
+            privKey: privKey,
+            bodyData: freshData,
+            channelSeq: freshSeq,
+            updatedAt: freshUpdatedAt,
+            expiresAt: expiresAt
+        )
+        let fixesDir = serveRoot.appendingPathComponent("v1/fixes", isDirectory: true)
+        try FileManager.default.createDirectory(at: fixesDir, withIntermediateDirectories: true)
+        try freshData.write(to: fixesDir.appendingPathComponent("v1.json"))
+        try staleMeta.write(to: fixesDir.appendingPathComponent("v1.meta.json"))
+        try freshMeta.write(to: fixesDir.appendingPathComponent("v1.meta.json.next"))
     }
 
     @discardableResult

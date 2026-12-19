@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds amphora-core, generates Swift 6 UniFFI bindings, compiles AmphoraKit +
 # amphora-cli + the macOS E2E test suite with `-swift-version 6 -warnings-as-errors`,
-# and executes the full S1 dual-host verification against a local HTTP server.
+# and executes the full S1+S2 dual-host verification against a local HTTP server.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -42,7 +42,8 @@ swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
   "$out/bindings/AmphoraCore.swift" \
   "$macos_dir/AmphoraKit/RuntimeChannelClient.swift" \
   "$macos_dir/AmphoraKit/ResumableDownloader.swift" \
-  "$macos_dir/AmphoraKit/MacRuntimeManager.swift"
+  "$macos_dir/AmphoraKit/MacRuntimeManager.swift" \
+  "$macos_dir/AmphoraKit/MacSettingsManager.swift"
 
 # 2. Build amphora-cli binary linking AmphoraKit
 swiftc -swift-version 6 -warnings-as-errors -parse-as-library \
@@ -85,7 +86,7 @@ if [[ ! -s "$port_file" ]]; then
 fi
 port="$(tr -d '[:space:]' < "$port_file")"
 
-# 5. Execute all 9 macOS AmphoraKit + amphora-cli E2E tests
+# 5. Execute all 16 macOS AmphoraKit + amphora-cli S1+S2 E2E tests
 "$out/build/amphora-kit-tests" \
   "http://127.0.0.1:$port" \
   "$out/serve" \

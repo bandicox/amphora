@@ -292,6 +292,7 @@
     <string name="config_label_inactive">Changed but inactive · %1$d</string>
     <string name="tag_needs_component">Needs %1$s · %2$s</string>
     <string name="tag_planned">Planned</string>
+    <string name="tag_unsupported_platform">Unsupported platform</string>
     <string name="tag_available">Available</string>
 
     <!-- Runtime Panel -->
@@ -396,6 +397,7 @@
     <string name="editor_invalid_note">Invalid stored value ignored: %1$s</string>
     <string name="editor_needs_component_note">Requires %1$s (%2$s): not in this recipe yet. Your value is saved but inactive for now.</string>
     <string name="editor_planned_note">Not implemented yet: %1$s. Your value is saved and will take effect once built.</string>
+    <string name="editor_unsupported_platform_note">This setting is not supported on this platform.</string>
 
     <!-- Logs -->
     <string name="logs_title">Logs</string>

@@ -127,6 +127,9 @@
     <string name="amphora_component_opengl">OpenGL (Zink)</string>
     <string name="amphora_component_audio">Audio</string>
     <string name="amphora_component_media">Media</string>
+    <string name="amphora_component_kosmickrisp" translatable="false">KosmicKrisp</string>
+    <string name="amphora_component_dxmt" translatable="false">DXMT</string>
+    <string name="amphora_component_mullion" translatable="false">Mullion</string>
 
     <string name="amphora_phase_downloading">Downloading</string>
     <string name="amphora_phase_verifying">Verifying</string>
@@ -266,6 +269,7 @@
     <string name="amphora_err_unknown_setting">Unknown setting: %1$s</string>
     <string name="amphora_err_setting_game_only">\"%1$s\" can only be set per game</string>
     <string name="amphora_err_setting_global_only">\"%1$s\" can only be set globally</string>
+    <string name="amphora_err_setting_unsupported_platform">\"%1$s\" is not supported on this platform</string>
 
     <!-- Common Choice Labels -->
     <string name="amphora_opt_auto">Auto</string>

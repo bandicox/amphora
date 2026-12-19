@@ -46,6 +46,7 @@ jobs:
         uses: amphora-build/amphora-cache/.github/actions/publish-fixes@main
         with:
           fixes-dir: fixes
+          recipe: sdk/src/main/assets/amphora/recipe.json
           signing-private-key: ${{ secrets.SIGNING_PRIVATE_KEY }}
           merge-token: ${{ secrets.MERGE_TOKEN }}
           if-changed: ${{ inputs.force && 'false' || 'true' }}

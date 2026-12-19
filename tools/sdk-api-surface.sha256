@@ -1,6 +1,6 @@
 # :sdk public binary API snapshot (javap -public -constants). Do not edit by hand.
 # Regenerate alongside intentional public API changes: tools/check-sdk-api.sh --update
-sha256:509bf1ca16d52c2c386e4c1248df334a771888012897ad588b01ebd7718703f0
+sha256:dbd6ca1f72c57b36a6cf1069cd0aaf75517902c29cf2d0b0e421e979d401c268
 public final class build.amphora.sdk.AmphoraLocale {
   public final android.content.Context wrap(android.content.Context);
   public final build.amphora.sdk.AppLanguage current(android.content.Context);
@@ -301,10 +301,13 @@ public final class build.amphora.sdk.engine.Component extends java.lang.Enum<bui
   public static build.amphora.sdk.engine.Component valueOf(java.lang.String);
   public static build.amphora.sdk.engine.Component[] values();
   public static final build.amphora.sdk.engine.Component Audio;
+  public static final build.amphora.sdk.engine.Component Dxmt;
   public static final build.amphora.sdk.engine.Component Dxvk;
   public static final build.amphora.sdk.engine.Component Fex;
+  public static final build.amphora.sdk.engine.Component KosmicKrisp;
   public static final build.amphora.sdk.engine.Component Media;
   public static final build.amphora.sdk.engine.Component Mesa;
+  public static final build.amphora.sdk.engine.Component Mullion;
   public static final build.amphora.sdk.engine.Component OpenGl;
   public static final build.amphora.sdk.engine.Component Vkd3d;
   public static final build.amphora.sdk.engine.Component Wine;
@@ -503,14 +506,14 @@ public final class build.amphora.sdk.engine.FossilizeInfo$Companion {
 }
 public final class build.amphora.sdk.engine.GameFix {
   public boolean equals(java.lang.Object);
-  public build.amphora.sdk.engine.GameFix(build.amphora.sdk.engine.FixMatch, java.util.Map, java.lang.String, java.lang.String, java.util.List, java.util.List, build.amphora.sdk.engine.FixExeRewrite, java.util.List, int, kotlin.jvm.internal.DefaultConstructorMarker);
-  public build.amphora.sdk.engine.GameFix(build.amphora.sdk.engine.FixMatch, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.lang.String, java.util.List<build.amphora.sdk.engine.FixRegistryAction>, java.util.List<build.amphora.sdk.engine.FixIniPatch>, build.amphora.sdk.engine.FixExeRewrite, java.util.List<java.lang.String>);
+  public build.amphora.sdk.engine.GameFix(build.amphora.sdk.engine.FixMatch, java.util.Map, java.lang.String, java.lang.String, java.util.List, java.util.List, build.amphora.sdk.engine.FixExeRewrite, java.util.List, java.util.List, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public build.amphora.sdk.engine.GameFix(build.amphora.sdk.engine.FixMatch, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.lang.String, java.util.List<build.amphora.sdk.engine.FixRegistryAction>, java.util.List<build.amphora.sdk.engine.FixIniPatch>, build.amphora.sdk.engine.FixExeRewrite, java.util.List<java.lang.String>, java.util.List<java.lang.String>);
   public final boolean getHasActions();
   public final build.amphora.sdk.engine.FixExeRewrite component7();
   public final build.amphora.sdk.engine.FixExeRewrite getExeRewrite();
   public final build.amphora.sdk.engine.FixMatch component1();
   public final build.amphora.sdk.engine.FixMatch getMatch();
-  public final build.amphora.sdk.engine.GameFix copy(build.amphora.sdk.engine.FixMatch, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.lang.String, java.util.List<build.amphora.sdk.engine.FixRegistryAction>, java.util.List<build.amphora.sdk.engine.FixIniPatch>, build.amphora.sdk.engine.FixExeRewrite, java.util.List<java.lang.String>);
+  public final build.amphora.sdk.engine.GameFix copy(build.amphora.sdk.engine.FixMatch, java.util.Map<java.lang.String, java.lang.String>, java.lang.String, java.lang.String, java.util.List<build.amphora.sdk.engine.FixRegistryAction>, java.util.List<build.amphora.sdk.engine.FixIniPatch>, build.amphora.sdk.engine.FixExeRewrite, java.util.List<java.lang.String>, java.util.List<java.lang.String>);
   public final java.lang.String component3();
   public final java.lang.String component4();
   public final java.lang.String getReason();
@@ -520,12 +523,14 @@ public final class build.amphora.sdk.engine.GameFix {
   public final java.util.List<build.amphora.sdk.engine.FixRegistryAction> component5();
   public final java.util.List<build.amphora.sdk.engine.FixRegistryAction> getRegistry();
   public final java.util.List<java.lang.String> component8();
+  public final java.util.List<java.lang.String> component9();
   public final java.util.List<java.lang.String> getAddons();
+  public final java.util.List<java.lang.String> getPlatforms();
   public final java.util.Map<java.lang.String, java.lang.String> component2();
   public final java.util.Map<java.lang.String, java.lang.String> getValues();
   public int hashCode();
   public java.lang.String toString();
-  public static build.amphora.sdk.engine.GameFix copy$default(build.amphora.sdk.engine.GameFix, build.amphora.sdk.engine.FixMatch, java.util.Map, java.lang.String, java.lang.String, java.util.List, java.util.List, build.amphora.sdk.engine.FixExeRewrite, java.util.List, int, java.lang.Object);
+  public static build.amphora.sdk.engine.GameFix copy$default(build.amphora.sdk.engine.GameFix, build.amphora.sdk.engine.FixMatch, java.util.Map, java.lang.String, java.lang.String, java.util.List, java.util.List, build.amphora.sdk.engine.FixExeRewrite, java.util.List, java.util.List, int, java.lang.Object);
   public static final build.amphora.sdk.engine.GameFix$Companion Companion;
 }
 public final class build.amphora.sdk.engine.GameFix$Companion {
@@ -621,30 +626,35 @@ public final class build.amphora.sdk.engine.MonoManager$runInstall$totals$2$1 im
 }
 public final class build.amphora.sdk.engine.Recipe {
   public boolean equals(java.lang.Object);
-  public build.amphora.sdk.engine.Recipe(java.lang.String, build.amphora.sdk.engine.RuntimeArtifact, java.util.Set, java.util.List, java.lang.String, build.amphora.sdk.engine.AddonArtifact, int, int, kotlin.jvm.internal.DefaultConstructorMarker);
-  public build.amphora.sdk.engine.Recipe(java.lang.String, build.amphora.sdk.engine.RuntimeArtifact, java.util.Set<? extends build.amphora.sdk.engine.Component>, java.util.List<build.amphora.sdk.engine.GameFix>, java.lang.String, build.amphora.sdk.engine.AddonArtifact, int);
+  public build.amphora.sdk.engine.Recipe(java.lang.String, build.amphora.sdk.engine.RuntimeArtifact, java.util.Set, java.util.List, java.lang.String, build.amphora.sdk.engine.AddonArtifact, int, int, java.lang.String, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public build.amphora.sdk.engine.Recipe(java.lang.String, build.amphora.sdk.engine.RuntimeArtifact, java.util.Set<? extends build.amphora.sdk.engine.Component>, java.util.List<build.amphora.sdk.engine.GameFix>, java.lang.String, build.amphora.sdk.engine.AddonArtifact, int, int, java.lang.String);
   public final build.amphora.sdk.engine.AddonArtifact component6();
   public final build.amphora.sdk.engine.AddonArtifact getMono();
-  public final build.amphora.sdk.engine.Recipe copy(java.lang.String, build.amphora.sdk.engine.RuntimeArtifact, java.util.Set<? extends build.amphora.sdk.engine.Component>, java.util.List<build.amphora.sdk.engine.GameFix>, java.lang.String, build.amphora.sdk.engine.AddonArtifact, int);
+  public final build.amphora.sdk.engine.Recipe copy(java.lang.String, build.amphora.sdk.engine.RuntimeArtifact, java.util.Set<? extends build.amphora.sdk.engine.Component>, java.util.List<build.amphora.sdk.engine.GameFix>, java.lang.String, build.amphora.sdk.engine.AddonArtifact, int, int, java.lang.String);
   public final build.amphora.sdk.engine.RuntimeArtifact component2();
   public final build.amphora.sdk.engine.RuntimeArtifact getRuntime();
   public final int component7();
+  public final int component8();
   public final int getChannelSeq();
+  public final int getFixesSeq();
   public final java.lang.String component1();
   public final java.lang.String component5();
+  public final java.lang.String component9();
   public final java.lang.String getId();
   public final java.lang.String getShaderCacheUrl();
+  public final java.lang.String getTarget();
   public final java.util.List<build.amphora.sdk.engine.GameFix> component4();
   public final java.util.List<build.amphora.sdk.engine.GameFix> getFixes();
   public final java.util.Set<build.amphora.sdk.engine.Component> component3();
   public final java.util.Set<build.amphora.sdk.engine.Component> getComponents();
   public int hashCode();
   public java.lang.String toString();
-  public static build.amphora.sdk.engine.Recipe copy$default(build.amphora.sdk.engine.Recipe, java.lang.String, build.amphora.sdk.engine.RuntimeArtifact, java.util.Set, java.util.List, java.lang.String, build.amphora.sdk.engine.AddonArtifact, int, int, java.lang.Object);
+  public static build.amphora.sdk.engine.Recipe copy$default(build.amphora.sdk.engine.Recipe, java.lang.String, build.amphora.sdk.engine.RuntimeArtifact, java.util.Set, java.util.List, java.lang.String, build.amphora.sdk.engine.AddonArtifact, int, int, java.lang.String, int, java.lang.Object);
   public static final build.amphora.sdk.engine.Recipe$Companion Companion;
 }
 public final class build.amphora.sdk.engine.Recipe$Companion {
   public build.amphora.sdk.engine.Recipe$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+  public final build.amphora.sdk.engine.Recipe parse(java.lang.String);
   public final kotlinx.serialization.KSerializer<build.amphora.sdk.engine.Recipe> serializer();
 }
 public final class build.amphora.sdk.engine.RedistCatalog {
@@ -1892,6 +1902,12 @@ public final class build.amphora.sdk.settings.Availability$Planned implements bu
   public java.lang.String toString();
   public static build.amphora.sdk.settings.Availability$Planned copy$default(build.amphora.sdk.settings.Availability$Planned, java.lang.String, int, java.lang.Object);
 }
+public final class build.amphora.sdk.settings.Availability$UnsupportedPlatform implements build.amphora.sdk.settings.Availability {
+  public boolean equals(java.lang.Object);
+  public int hashCode();
+  public java.lang.String toString();
+  public static final build.amphora.sdk.settings.Availability$UnsupportedPlatform INSTANCE;
+}
 public final class build.amphora.sdk.settings.CatalogDirect3dKt {
   public static final void addDirect3dSettings(java.util.List<build.amphora.sdk.settings.SettingSpec>);
   public static final void addOpenGlSettings(java.util.List<build.amphora.sdk.settings.SettingSpec>);
@@ -2245,28 +2261,9 @@ public final class build.amphora.sdk.settings.SettingsCatalog {
   public static final java.lang.String WINE_LOG = "debug.wineLog";
   public static final java.lang.String WINE_LOG_CUSTOM = "debug.wineLog.custom";
 }
-public final class build.amphora.sdk.settings.SettingsFile {
-  public boolean equals(java.lang.Object);
-  public build.amphora.sdk.settings.SettingsFile();
-  public build.amphora.sdk.settings.SettingsFile(int, java.util.Map, int, kotlin.jvm.internal.DefaultConstructorMarker);
-  public build.amphora.sdk.settings.SettingsFile(int, java.util.Map<java.lang.String, java.lang.String>);
-  public final build.amphora.sdk.settings.SettingsFile copy(int, java.util.Map<java.lang.String, java.lang.String>);
-  public final int component1();
-  public final int getFormat();
-  public final java.util.Map<java.lang.String, java.lang.String> component2();
-  public final java.util.Map<java.lang.String, java.lang.String> getValues();
-  public int hashCode();
-  public java.lang.String toString();
-  public static build.amphora.sdk.settings.SettingsFile copy$default(build.amphora.sdk.settings.SettingsFile, int, java.util.Map, int, java.lang.Object);
-  public static final build.amphora.sdk.settings.SettingsFile$Companion Companion;
-}
-public final class build.amphora.sdk.settings.SettingsFile$Companion {
-  public build.amphora.sdk.settings.SettingsFile$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
-  public final kotlinx.serialization.KSerializer<build.amphora.sdk.settings.SettingsFile> serializer();
-}
 public final class build.amphora.sdk.settings.SettingsRepository {
-  public build.amphora.sdk.settings.SettingsRepository(build.amphora.sdk.settings.SettingsStore, build.amphora.sdk.engine.Recipe, android.content.Context, kotlinx.coroutines.flow.StateFlow, int, kotlin.jvm.internal.DefaultConstructorMarker);
-  public build.amphora.sdk.settings.SettingsRepository(build.amphora.sdk.settings.SettingsStore, build.amphora.sdk.engine.Recipe, android.content.Context, kotlinx.coroutines.flow.StateFlow<build.amphora.sdk.engine.Recipe>);
+  public build.amphora.sdk.settings.SettingsRepository(build.amphora.sdk.settings.SettingsStore, build.amphora.sdk.engine.Recipe, android.content.Context, kotlinx.coroutines.flow.StateFlow, kotlinx.coroutines.Deferred, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public build.amphora.sdk.settings.SettingsRepository(build.amphora.sdk.settings.SettingsStore, build.amphora.sdk.engine.Recipe, android.content.Context, kotlinx.coroutines.flow.StateFlow<build.amphora.sdk.engine.Recipe>, kotlinx.coroutines.Deferred<kotlin.Unit>);
   public final java.lang.Object replaceGame(build.amphora.sdk.library.Game, java.util.Map<java.lang.String, java.lang.String>, kotlin.coroutines.Continuation<? super java.lang.Integer>);
   public final java.lang.Object resetGame(build.amphora.sdk.library.Game, java.util.Collection<java.lang.String>, kotlin.coroutines.Continuation<? super kotlin.Unit>);
   public final java.lang.Object resetGlobal(java.util.Collection<java.lang.String>, kotlin.coroutines.Continuation<? super kotlin.Unit>);
@@ -2293,7 +2290,8 @@ public final class build.amphora.sdk.settings.SettingsResolver {
   public static final build.amphora.sdk.settings.SettingsResolver INSTANCE;
 }
 public final class build.amphora.sdk.settings.SettingsStore {
-  public build.amphora.sdk.settings.SettingsStore(build.amphora.sdk.internal.AmphoraPaths, kotlin.coroutines.CoroutineContext);
+  public build.amphora.sdk.settings.SettingsStore(build.amphora.sdk.internal.AmphoraPaths, kotlin.coroutines.CoroutineContext, kotlin.jvm.functions.Function0, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public build.amphora.sdk.settings.SettingsStore(build.amphora.sdk.internal.AmphoraPaths, kotlin.coroutines.CoroutineContext, kotlin.jvm.functions.Function0<java.lang.Long>);
   public final java.lang.Object deleteGame(java.lang.String, kotlin.coroutines.Continuation<? super kotlin.Unit>);
   public final java.lang.Object gameNow(java.lang.String, kotlin.coroutines.Continuation<? super java.util.Map<java.lang.String, java.lang.String>>);
   public final java.lang.Object globalNow(kotlin.coroutines.Continuation<? super java.util.Map<java.lang.String, java.lang.String>>);

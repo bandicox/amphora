@@ -1,6 +1,8 @@
 {
+  "target": "android-arm64-bionic",
   "id": "2026.12-m3.38",
   "channelSeq": 38,
+  "fixesSeq": 1,
   "shaderCacheUrl": "https://cache.amphora.build",
   "runtime": {
     "name": "amphora-wine-11.0-dce50f8c3ee4-fex-727948a-gfx-6f992c01",

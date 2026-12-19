@@ -24,7 +24,8 @@ RECIPE_PATH = REPO_ROOT / "sdk/src/main/assets/amphora/recipe.json"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 ADDON_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
-ALLOWED_FIX_KEYS = {"match", "values", "reason", "source", "registry", "iniPatches", "exeRewrite", "addons"}
+ALLOWED_FIX_KEYS = {"match", "platforms", "values", "reason", "source", "registry", "iniPatches", "exeRewrite", "addons"}
+ALLOWED_PLATFORMS = {"android-arm64-bionic", "macos-arm64-darwin"}
 ALLOWED_MATCH_KEYS = {"exeSha256", "exeName", "steamAppId"}
 ALLOWED_REGISTRY_KEYS = {"hive", "keyPath", "valueName", "stringValue", "dwordValue"}
 ALLOWED_HIVES = {"HKCU", "HKLM"}
@@ -72,6 +73,10 @@ def validate_fix(path: Path, raw: Any) -> dict[str, Any]:
         if isinstance(app_id, bool) or not isinstance(app_id, int) or app_id <= 0:
             raise ValueError(f"{path}: match.steamAppId must be a positive integer")
 
+    for forbidden_null_key in ("values", "platforms", "registry", "iniPatches", "exeRewrite", "addons"):
+        if forbidden_null_key in raw and raw[forbidden_null_key] is None:
+            raise ValueError(f"{path}: explicit null is not allowed for '{forbidden_null_key}'")
+
     values = raw.get("values", {})
     if not isinstance(values, dict):
         raise ValueError(f"{path}: 'values' must be a JSON object")
@@ -80,6 +85,13 @@ def validate_fix(path: Path, raw: Any) -> dict[str, Any]:
             raise ValueError(f"{path}: setting id must be a non-empty string")
         if not isinstance(v, str):
             raise ValueError(f"{path}: setting value for '{k}' must be a string")
+
+    platforms_raw = raw.get("platforms")
+    normalized_platforms: list[str] | None = None
+    if platforms_raw is not None:
+        if not isinstance(platforms_raw, list) or not all(isinstance(p, str) and p in ALLOWED_PLATFORMS for p in platforms_raw):
+            raise ValueError(f"{path}: 'platforms' must be a list of known runtime targets ({sorted(ALLOWED_PLATFORMS)})")
+        normalized_platforms = list(dict.fromkeys(platforms_raw))
 
     registry_raw = raw.get("registry")
     normalized_registry: list[dict[str, Any]] | None = None
@@ -106,8 +118,10 @@ def validate_fix(path: Path, raw: Any) -> dict[str, Any]:
             dword_val = entry.get("dwordValue")
             if str_val is not None and not isinstance(str_val, str):
                 raise ValueError(f"{path}: registry[{idx}].stringValue must be a string")
-            if dword_val is not None and (isinstance(dword_val, bool) or not isinstance(dword_val, int)):
-                raise ValueError(f"{path}: registry[{idx}].dwordValue must be an integer")
+            if dword_val is not None and (
+                isinstance(dword_val, bool) or not isinstance(dword_val, int) or dword_val < 0 or dword_val > 0xFFFFFFFF
+            ):
+                raise ValueError(f"{path}: registry[{idx}].dwordValue must be an integer in 0..=4294967295")
             if str_val is not None and dword_val is not None:
                 raise ValueError(f"{path}: registry[{idx}] cannot set both stringValue and dwordValue")
             item: dict[str, Any] = {"hive": hive, "keyPath": key_path.strip()}
@@ -141,6 +155,12 @@ def validate_fix(path: Path, raw: Any) -> dict[str, Any]:
                 fv = patch.get(field)
                 if not isinstance(fv, str) or (field != "value" and not fv.strip()) or "\n" in fv or "\r" in fv:
                     raise ValueError(f"{path}: iniPatches[{idx}].{field} is invalid")
+            sec_t = patch["section"].strip()
+            key_t = patch["key"].strip()
+            if "[" in sec_t or "]" in sec_t:
+                raise ValueError(f"{path}: iniPatches[{idx}].section must not contain brackets")
+            if "=" in key_t or key_t.startswith((";", "#", "[")):
+                raise ValueError(f"{path}: iniPatches[{idx}].key is invalid: {key_t!r}")
             only_if_missing = patch.get("onlyIfMissing", True)
             if not isinstance(only_if_missing, bool):
                 raise ValueError(f"{path}: iniPatches[{idx}].onlyIfMissing must be boolean")
@@ -206,8 +226,10 @@ def validate_fix(path: Path, raw: Any) -> dict[str, Any]:
 
     out: dict[str, Any] = {
         "match": normalized_match,
-        "values": dict(values),
     }
+    if normalized_platforms:
+        out["platforms"] = normalized_platforms
+    out["values"] = dict(values)
     if normalized_registry:
         out["registry"] = normalized_registry
     if normalized_ini:
@@ -244,6 +266,17 @@ def main() -> int:
     group.add_argument("--check", action="store_true", help="Verify fixes/*.json and recipe.json are valid and in sync.")
     group.add_argument("--sync", action="store_true", help="Write fixes/*.json into sdk/src/main/assets/amphora/recipe.json.")
     group.add_argument("--bundle", type=Path, help="Emit a canonical v1.json OTA bundle ready for Ed25519 signing.")
+    parser.add_argument(
+        "--bump",
+        action="store_true",
+        help="With --sync, force-increment fixesSeq even when fixes/*.json already matches recipe.json (e.g. after parallel branch merge).",
+    )
+    parser.add_argument(
+        "--channel-seq",
+        type=int,
+        default=0,
+        help="Positive channelSeq for --bundle (defaults to recipe.json fixesSeq).",
+    )
     parser.add_argument("--updated-at", default=None, help="ISO-8601 UTC timestamp for --bundle (default: current UTC time).")
     args = parser.parse_args()
 
@@ -251,6 +284,14 @@ def main() -> int:
 
     if args.check:
         recipe = json.loads(RECIPE_PATH.read_text(encoding="utf-8"))
+        fixes_seq = recipe.get("fixesSeq")
+        if isinstance(fixes_seq, bool) or not isinstance(fixes_seq, int) or fixes_seq < 1:
+            print(
+                "ERROR: sdk/src/main/assets/amphora/recipe.json missing positive integer fixesSeq.\n"
+                "Run: python3 tools/sync-fixes.py --sync",
+                file=sys.stderr,
+            )
+            return 1
         recipe_fixes = recipe.get("fixes", [])
         if recipe_fixes != fixes:
             print(
@@ -259,19 +300,42 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-        print(f"OK: {len(fixes)} per-game fix(es) validated and in sync with recipe.json")
+        print(f"OK: {len(fixes)} per-game fix(es) validated and in sync with recipe.json (fixesSeq={fixes_seq})")
         return 0
 
     if args.sync:
         recipe = json.loads(RECIPE_PATH.read_text(encoding="utf-8"))
+        old_seq = recipe.get("fixesSeq")
+        valid_old_seq = old_seq if isinstance(old_seq, int) and not isinstance(old_seq, bool) and old_seq >= 1 else 0
+        fixes_changed = recipe.get("fixes") != fixes
+        next_seq = valid_old_seq + 1 if (fixes_changed or args.bump or valid_old_seq == 0) else valid_old_seq
+        if "fixesSeq" in recipe:
+            recipe["fixesSeq"] = next_seq
+        else:
+            # Place fixesSeq cleanly right after channelSeq for readability
+            ordered: dict[str, Any] = {}
+            inserted = False
+            for k, v in recipe.items():
+                ordered[k] = v
+                if k == "channelSeq":
+                    ordered["fixesSeq"] = next_seq
+                    inserted = True
+            if not inserted:
+                ordered["fixesSeq"] = next_seq
+            recipe = ordered
         recipe["fixes"] = fixes
         RECIPE_PATH.write_text(json.dumps(recipe, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(f"Synced {len(fixes)} per-game fix(es) into {RECIPE_PATH}")
+        print(f"Synced {len(fixes)} per-game fix(es) into {RECIPE_PATH} (fixesSeq={next_seq})")
         return 0
 
     updated_at = args.updated_at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    seq = args.channel_seq
+    if seq <= 0:
+        recipe = json.loads(RECIPE_PATH.read_text(encoding="utf-8"))
+        r_seq = recipe.get("fixesSeq")
+        seq = r_seq if isinstance(r_seq, int) and not isinstance(r_seq, bool) and r_seq >= 1 else 1
     bundle = {
-        "format": 1,
+        "channelSeq": seq,
         "updatedAt": updated_at,
         "fixes": fixes,
     }

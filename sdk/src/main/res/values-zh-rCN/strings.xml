@@ -258,6 +258,7 @@
     <string name="amphora_err_unknown_setting">未知设置 %1$s</string>
     <string name="amphora_err_setting_game_only">「%1$s」只能按游戏设置</string>
     <string name="amphora_err_setting_global_only">「%1$s」只能全局设置</string>
+    <string name="amphora_err_setting_unsupported_platform">「%1$s」不支持当前平台</string>
 
     <!-- Common Choice Labels -->
     <string name="amphora_opt_auto">自动</string>

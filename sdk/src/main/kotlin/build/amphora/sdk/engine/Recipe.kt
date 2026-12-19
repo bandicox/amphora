@@ -2,6 +2,7 @@ package build.amphora.sdk.engine
 
 import androidx.annotation.StringRes
 import build.amphora.sdk.R
+import build.amphora.sdk.internal.settings.CoreSettingsBridge
 import build.amphora.sdk.session.LaunchRegistryEntry
 import build.amphora.sdk.session.RegistryHive
 import kotlinx.serialization.SerialName
@@ -12,8 +13,7 @@ import kotlinx.serialization.Serializable
  * it contains, and the per-game fixes we maintain. Versioned as a whole; a new
  * recipe id means prefixes are rebuilt rather than migrated (D11).
  *
- * Shipped as an asset (`assets/amphora/recipe.json`), so an app build pins
- * exactly one recipe.
+ * Shipped as an asset (`assets/amphora/recipe.json`), parsed by `amphora-core`.
  */
 @Serializable
 public data class Recipe(
@@ -36,7 +36,19 @@ public data class Recipe(
      * to guarantee a lagging remote manifest can never downgrade a newer APK.
      */
     val channelSeq: Int = 0,
-)
+    /**
+     * Strictly monotonic sequence number for bundled per-game fixes (`fixesSeq`):
+     * OTA snapshots are accepted only when their `channelSeq > fixesSeq`.
+     */
+    val fixesSeq: Int = 0,
+    /** Target runtime slug (e.g. `android-arm64-bionic` / `macos-arm64-darwin`). */
+    val target: String = RuntimeManifest.TARGET_ANDROID,
+) {
+    /** Unified `amphora-core` JSON parser (single schema across Android and macOS). */
+    public companion object {
+        public fun parse(json: String): Recipe = CoreSettingsBridge.parseRecipe(json)
+    }
+}
 
 /** A runtime build published by amphora-engine. */
 @Serializable
@@ -108,6 +120,15 @@ public enum class Component(
 
     @SerialName("media")
     Media("Media", R.string.amphora_component_media, "M3"),
+
+    @SerialName("kosmickrisp")
+    KosmicKrisp("KosmicKrisp", R.string.amphora_component_kosmickrisp, "macOS"),
+
+    @SerialName("dxmt")
+    Dxmt("DXMT", R.string.amphora_component_dxmt, "macOS"),
+
+    @SerialName("mullion")
+    Mullion("Mullion", R.string.amphora_component_mullion, "macOS"),
 }
 
 /** Declarative registry entry inside a maintained per-game fix (applied before launch). */
@@ -168,6 +189,8 @@ public data class GameFix(
     val exeRewrite: FixExeRewrite? = null,
     /** Optional recommended Windows redistributable slugs (e.g. `vcrun2022`, `directx_jun2010`). */
     val addons: List<String> = emptyList(),
+    /** Optional platform slugs restricting where this fix applies; empty means all platforms. */
+    val platforms: List<String> = emptyList(),
 ) {
     /** True when this fix carries any declarative compatibility action beyond settings [values]. */
     public val hasActions: Boolean

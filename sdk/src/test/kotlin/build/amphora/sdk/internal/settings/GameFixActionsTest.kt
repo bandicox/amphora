@@ -24,7 +24,7 @@ class GameFixActionsTest {
         val raw =
             """
             {
-              "format": 1,
+              "target": "android-arm64-bionic",
               "id": "test-actions",
               "runtime": {
                 "name": "amphora-wine-test",
@@ -54,7 +54,7 @@ class GameFixActionsTest {
             }
             """.trimIndent()
 
-        val recipe = AmphoraJson.decodeFromString(Recipe.serializer(), raw)
+        val recipe = Recipe.parse(raw)
         assertEquals(1, recipe.fixes.size)
         val fix = recipe.fixes.single()
         assertEquals(emptyMap<String, String>(), fix.values)

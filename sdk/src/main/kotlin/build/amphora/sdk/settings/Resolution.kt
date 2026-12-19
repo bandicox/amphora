@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import build.amphora.sdk.R
 import build.amphora.sdk.engine.Component
 import build.amphora.sdk.engine.GameFix
+import build.amphora.sdk.internal.settings.CoreSettingsBridge
 
 /** Which layer a value came from (13 §2, D15), lowest first. */
 public sealed interface ValueSource {
@@ -42,6 +43,9 @@ public sealed interface ValueSource {
 /** Whether a setting can do anything with the installed recipe. */
 public sealed interface Availability {
     public data object Available : Availability
+
+    /** The setting does not apply to the current platform target. */
+    public data object UnsupportedPlatform : Availability
 
     /** The recipe lacks a component; the value is kept but has no effect yet. */
     public data class NeedsComponent(val component: Component) : Availability
@@ -94,8 +98,7 @@ public data class ResolvedSettings(
 
 /**
  * D15: recipe default < user global < our per-game fix < user per-game.
- * Values outside a setting's scope are ignored, as are values that fail
- * validation (reported, never applied). Pure, so it is tested directly.
+ * Delegated to `amphora-core` so Android and macOS share one resolver.
  */
 internal object SettingsResolver {
     fun resolve(
@@ -103,51 +106,10 @@ internal object SettingsResolver {
         components: Set<Component>,
         global: Map<String, String>,
         game: GameLayer?,
-    ): ResolvedSettings {
-        val items =
-            specs.map { spec ->
-                val invalid = ArrayList<ValueSource>()
+    ): ResolvedSettings = CoreSettingsBridge.resolveSettings(specs, components, global, game)
 
-                fun accept(raw: String?, source: ValueSource): String? {
-                    if (raw == null) return null
-                    if (spec.type.validate(raw) != null) {
-                        invalid += source
-                        return null
-                    }
-                    return raw
-                }
-
-                val g = if (spec.scope.global) accept(global[spec.id], ValueSource.Global) else null
-                val fix = if (game != null && spec.scope.game) game.fixes.lastOrNull { spec.id in it.values } else null
-                val fixValue = fix?.let { accept(it.values[spec.id], ValueSource.Fix(it)) }
-                val gv = if (game != null && spec.scope.game) accept(game.values[spec.id], ValueSource.Game) else null
-
-                val (value, source) =
-                    when {
-                        gv != null -> gv to ValueSource.Game
-                        fix != null && fixValue != null -> fixValue to ValueSource.Fix(fix)
-                        g != null -> g to ValueSource.Global
-                        else -> spec.default to ValueSource.Default
-                    }
-                ResolvedSetting(
-                    spec = spec,
-                    value = value,
-                    source = source,
-                    globalValue = g,
-                    gameValue = gv,
-                    fix = fix,
-                    invalid = invalid,
-                    availability = availability(spec, components),
-                )
-            }
-        return ResolvedSettings(items, game?.gameId)
-    }
-
-    fun availability(spec: SettingSpec, components: Set<Component>): Availability = when {
-        spec.requires != null && spec.requires !in components -> Availability.NeedsComponent(spec.requires)
-        spec.planned != null -> Availability.Planned(spec.planned)
-        else -> Availability.Available
-    }
+    fun availability(spec: SettingSpec, components: Set<Component>): Availability =
+        CoreSettingsBridge.availability(spec, components)
 }
 
 /** The per-game layers: the user's values and the fixes that match the game. */

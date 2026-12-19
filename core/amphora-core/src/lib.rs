@@ -7,13 +7,26 @@ uniffi::setup_scaffolding!();
 
 mod archive;
 mod crypto;
+mod fixes;
+mod recipe;
 mod runtime;
+mod settings;
 
 pub use archive::{
     ArchiveDigest, ArchiveError, CancelToken, ExtractLimits, ExtractObserver, ExtractPhase, ExtractProgress,
     ExtractSummary, extract_addon_archive, extract_archive,
 };
 pub use crypto::{TrustedPublicKey, default_trusted_public_keys, verify_ed25519};
+pub use fixes::channel::{FixesChannelSession, FixesSnapshot, FixesSyncConfig, FixesSyncStep, load_cached_fixes};
+pub use fixes::model::{
+    FixExeRewrite, FixIniPatch, FixMatch, FixRegistryAction, GameFix, IniBytesMergeStatus, IniMergeResult,
+    RegistryHive, fix_has_actions, fix_matches_game, is_safe_relative_path, is_valid_scoped_ini_path, matching_fixes,
+    merge_ini_bytes, merge_ini_text, sanitize_fix_actions, sanitize_fixes_for_target,
+};
+pub use recipe::{
+    Component, Recipe, RecipeError, component_from_slug, component_slug, parse_recipe_json,
+    parse_recipe_json_for_target, serialize_recipe_json,
+};
 pub use runtime::channel::{
     ChannelRuntimeManifest, ChannelSyncConfig, ChannelSyncStatus, ChannelSyncStep, HttpGetResponse, HttpGetSpec,
     RuntimeChannelSession, channel_sync_status_code, is_runtime_update_newer,
@@ -25,4 +38,18 @@ pub use runtime::manifest::{
 pub use runtime::store::{
     BundledRuntimeRef, DownloadTicket, InstalledRuntimeInfo, RuntimeSourceKind, RuntimeStore, RuntimeStoreConfig,
     RuntimeStoreError, StartupRecovery, VerifyReport,
+};
+pub use settings::catalog::{catalog_spec_by_id, default_settings_catalog};
+pub use settings::model::{
+    ChoiceOption, GameIdentity, GameSettingsLayer, KeyValuePair, ResolutionDimensions, ResolvedSetting,
+    ResolvedSettings, SettingAvailability, SettingDoc, SettingErrorCode, SettingGroup, SettingLevel, SettingScope,
+    SettingSpec, SettingValidationError, SettingValueKind, SettingsMutationResult, TextValidationRule, ValueSource,
+};
+pub use settings::resolver::{
+    plan_replace_game, plan_set_game, plan_set_global, resolve_catalog_settings, resolve_settings, setting_availability,
+};
+pub use settings::store::{SettingsFileStore, SettingsReadResult, SettingsStoreError};
+pub use settings::validation::{
+    effective_steam_app_id, parse_dll_overrides, parse_env_lines, parse_resolution, resolve_resolution,
+    split_launch_args, validate_catalog_setting,
 };

@@ -9,7 +9,7 @@
 | 频道 | 路径 | R2 对象前缀 | Ed25519 签名域与 Canonical Payload | 兼容保护 | 更新节奏 |
 |---|---|---|---|---|---|
 | **1. Runtime 频道**（Wine/FEX/DXVK/vkd3d/Turnip + Mono，按 target 隔离） | `GET /v1/runtime/<target>/p<N>.meta.json`<br>`GET /v1/runtime/<target>/p<N>.json` | `runtime/<target>/p<N>.{meta.json,json}` | `amphora-channel-v1\nruntime\n{target}\np{protocol}\n{sha256_lower}\n{size}\n{updatedAt}\n{expiresAt}` | 按 `target`（`android-arm64-bionic` / `macos-arm64-darwin`）与协议号 `p<N>` 隔离；30 天签名 TTL + 每周两次自动续签；强制正 `channelSeq`；`?sha=` 不匹配返回 `409`；内嵌 `recipe.json` 兜底 | 按周/按需（可独立于 App 升级底层组件） |
-| **2. Fixes 频道**（按游戏兼容规则，D15 Layer 3 + 声明式动作） | `GET /v1/fixes/v1.meta.json`<br>`GET /v1/fixes/v1.json` | `fixes/v1.{meta.json,json}` | `amphora-fixes-v1\n{format}\n{sha256_lower}\n{size}\n{updatedAt}` | `values` 按 `SettingsCatalog` 白名单逐键校验；可选声明式动作 `registry` / `iniPatches` / `exeRewrite` / `addons` 由 `GameFixActions` 沙箱执行，旧 SDK 自动 `ignoreUnknownKeys` 向前兼容；优先级 `内置 recipe.fixes < 签名远端 fixes < 用户单游戏设置` | 随时（测好一款游戏即可发布） |
+| **2. Fixes 频道**（按游戏兼容规则，D15 Layer 3 + 声明式动作） | `GET /v1/fixes/v1.meta.json`<br>`GET /v1/fixes/v1.json` | `fixes/v1.{meta.json,json}` | `amphora-channel-v1\nfixes\nall\nv1\n{sha256_lower}\n{size}\n{updatedAt}\n{expiresAt}` | 30 天签名 TTL + 每周两次自动续签；强制正 `channelSeq` 且须严格高于内置 `recipe.json` 的 `fixesSeq`（避免旧远端覆盖新版内嵌修复）；`?sha=` 不匹配返回 `409`；单条容错解析 + 未知平台 slug 隔离 + 按目标平台过滤；完整快照语义（已验签空列表须显式 `--allow-empty` / `X-Amphora-Allow-Empty: true` 发布，端侧替换内置层；无缓存/篡改回退内置 `recipe.fixes`） | 随时（测好一款游戏即可发布） |
 | **3. Shader 频道**（众包 Fossilize `.foz`） | `GET /v1/foz/:bucket/index.json`<br>`GET /v1/foz/:bucket/:gameId.meta.json`<br>`GET /v1/foz/:bucket/:gameId.foz`<br>`POST /v1/foz/:bucket/:gameId/submit` | `pool/foz/:bucket/...`<br>`inbox/foz/:bucket/...` | `amphora-foz-v1\n{bucket}\n{gameId}\n{sha256_lower}\n{size}\n{updatedAt}` | 按翻译层大版本分桶（如 `dxvk3-vkd3d3`），端侧本地 `fossilize-replay` 编译到当前 GPU | 每 6 小时自动合并 |
 
 ### 插件自治（不进宿主内容面）
@@ -22,7 +22,7 @@
 | 频道 | SDK 模块 | 本地目录 | TTL / 退避 | 离线与防篡改策略 |
 |---|---|---|---|---|
 | **Runtime** | `amphora-core` `RuntimeStore` + `RuntimeManager`（Android）/ `MacRuntimeManager`（macOS） | `files/amphora/runtime-channel/<target>-p1.{envelope.json,checked}`<br>`<target>-p1.active.json` | 成功/404: 6h；错误: 30m；503: 6h | 读取与同步均由 `amphora-core` 校验严格 Ed25519 + `expiresAt` + SHA-256 + HTTPS URL + 单调递增 `channelSeq`/`updatedAt` 防降级；内容绑定 `DownloadTicket` 校验安装后原子切换 `<target>-p1.active.json`，保留 N-1 内置运行时支持离线回退；篡改即清除并回退内置 `recipe.json` |
-| **Fixes** | `GameFixSync` | `files/amphora/fixes/v1.{meta.json,json,checked}` | 成功/404: 6h；错误: 30m；503: 6h | 启动时立即可读本地已验签缓存，后台非阻塞拉取更新并响应式推送到 `SettingsRepository` |
+| **Fixes** | `amphora-core` `FixesChannelSession` + `load_cached_fixes`（Android `CoreSettingsBridge` / macOS `MacSettingsManager`） | `files/amphora/fixes/v1.{envelope.json,checked}` + `.fixes.lock` | 成功/404: 6h；错误: 30m；503: 6h | 仅当远端 `channelSeq > recipe.fixesSeq` 时覆盖内置层；启动异步首加载完成前阻断读取防冷启动竞态；写盘前持 `.fixes.lock` 复核单调 `channelSeq`/`updatedAt`；篡改或内嵌追平同时清除 `v1.envelope.json` 与 `v1.checked` 并回退内置层；本地缓存过 `expiresAt` 离线仍可用 |
 | **Shader** | `ShaderCacheSync` | `cache/amphora/games/<id>/fossilize/pool/cloud.{foz,sha256,...}` | 命中 6h；未命中 10m；503: 6h | 验签 + SHA-256 + `\x81FOSSILIZEDB` 魔数校验；计量网络限制 ≤ 4 MiB；不阻塞启动 |
 
 > 说明：APK 内的 `sdk/src/main/assets/amphora/recipe.json` 字段 `shaderCacheUrl` 目前指向 `https://cache.amphora.build`（三个频道复用同一个动态内容基地址，后续可在 `:sdk` `0.3.x` 演进时按需整理为更语义化的字段名）。
@@ -45,9 +45,9 @@
 2. 若希望私钥仅留在 `amphora-cache`，在 `amphora` 配置最小权限 `AMPHORA_CACHE_DISPATCH_TOKEN` 触发 `repository_dispatch`（或在 `amphora-cache` 手动点 `workflow_dispatch`）。
 
 1. **发布一条新的按游戏修复（Fixes 频道）**
-   - 在 `amphora` 仓库新增/修改 `fixes/<id>.json`（必须写明 `reason` 和验证 `source`）。
-   - 运行 `python3 tools/sync-fixes.py --sync` 同步进 `recipe.json`，并过 CI（`sync-fixes.py --check` + `RecipeTest` 强校验 `SettingsCatalog`）。
-   - 合并进 `main` 后由 `publish-content.yml` 事件触发，自动校验、Ed25519 签名并发布到 `/v1/fixes/`。
+   - 在 `amphora` 仓库新增/修改 `fixes/<id>.json`（必须写明 `reason` 和验证 `source`，禁止显式 `null`；可选 `platforms` 指定目标平台，缺省表示全平台）。
+   - 运行 `python3 tools/sync-fixes.py --sync` 同步进 `recipe.json` 并自动递增 `fixesSeq`（同时过 `sync-fixes.py --check`、`amphora-core` 全量真实 `fixes/*.json` 单测与 `RecipeTest`）。
+   - 合并进 `main` 后由 `publish-content.yml` 事件触发，自动读取 `recipe.json` 的 `fixesSeq` 作为 `channelSeq`、Ed25519 签名并发布到 `/v1/fixes/`（`amphora-cache` 每周一/四 03:23 UTC 自动巡检，临近过期前 10 天保持同 `channelSeq` 与同字节体原地续签）。
 
 2. **发布兼容的 Runtime 频道更新（Runtime 频道）**
    - `amphora-engine` CI 发布新 Runtime Release 后，由 `build.yml`（配 `AMPHORA_PR_TOKEN` 时）自动调用 `ci/open-recipe-pr.py`，以 token 所属账号的身份（`<id>+<login>@users.noreply.github.com`）把 `sdk/src/main/assets/amphora/recipe.json` 的更新（含递增 `id` 与 `channelSeq`）直接推到 `amphora` 的 `main`，不再开 PR（未改宿主↔`wineandroid.drv` JNI/socket 协议时仍属 `protocol = 1`）。
@@ -60,10 +60,11 @@
 
 ## 4. `fixes/*.json` 声明式动作与 Steam `891390` 边界
 
-- **声明式动作字段**（全部可选，旧版 `:sdk` 0.2.x 通过 `ignoreUnknownKeys` 向前兼容，由内部 `GameFixActions` 执行）：
+- **声明式动作字段**（全部可选，单条容错解析并按目标平台过滤，由 `amphora-core` 校验/合并并由宿主沙箱执行）：
+  - `platforms`（可选）：限制适用的目标平台列表（如 `["android-arm64-bionic"]` / `["macos-arm64-darwin"]`）；缺省表示全平台；客户端遇到仅含未知平台的条目直接跳过，绝不退化为全平台。
   - `values`：映射到 `SettingsCatalog` 的单游戏设置（含 `wine.args` / `wine.env` / `wine.dllOverrides` 等）；若一条规则仅含动作，也须保留 `"values": {}`。
-  - `registry`：启动前经 `WineRegistry.applyLaunchEntries` 幂等写入允许范围（`Software\<vendor>`）内的 `HKCU` / `HKLM` 键值。
-  - `iniPatches`：启动前在沙箱根（`game:` / `prefix:` / `users:`，禁止 `..` 越界）内按节/键安全合并 `.ini`，默认 `onlyIfMissing: true` 不覆盖用户自调参数。
+  - `registry`：启动前经 `WineRegistry.applyLaunchEntries` 幂等写入允许范围（`Software\<vendor>`）内的 `HKCU` / `HKLM` 键值（`dwordValue` 支持完整 `u32` `0..=4294967295`）。
+  - `iniPatches`：由 `amphora-core::merge_ini_bytes` 在字节层安全合并（支持 UTF-8 含 BOM、UTF-16 LE/BE 含 BOM，遇 GBK/Shift-JIS 等非 UTF-8 文件原样跳过防乱码破坏；拒含 `=` 或以 `;`/`#`/`[` 开头的键名），在沙箱根（`game:` / `prefix:` / `users:`，禁止 `..` 越界）内落盘，默认 `onlyIfMissing: true`。
   - `exeRewrite`：`{ "from": "Launcher.exe", "to": "Binaries/Game.exe" }`，仅在目标相对路径实际存在于游戏目录且未被外部覆盖时跳过坏启动器。
   - `addons`：声明按需运行库包名（如 `["d3dcompiler_47", "vcrun2022"]`，供后续 Common Redist Addon 机制消费）。
 - **Steam 官方 `891390`（`Steam Play 2.0 Manifests`）**：

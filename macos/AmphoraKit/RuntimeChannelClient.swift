@@ -13,6 +13,19 @@ public struct ChannelSyncOutcome: Sendable, Equatable {
     }
 }
 
+/// Outcome of driving an `amphora-core` `FixesChannelSession` over `URLSession`.
+public struct FixesSyncOutcome: Sendable, Equatable {
+    public let status: ChannelSyncStatus
+    public let statusCode: String
+    public let snapshot: FixesSnapshot?
+
+    public init(status: ChannelSyncStatus, snapshot: FixesSnapshot?) {
+        self.status = status
+        self.statusCode = channelSyncStatusCode(status: status)
+        self.snapshot = snapshot
+    }
+}
+
 /// Thin macOS `URLSession` transport adapter that drives `amphora-core`'s
 /// Sans-I/O `RuntimeChannelSession` with strict byte-ceiling enforcement.
 public final class RuntimeChannelClient: Sendable {
@@ -71,6 +84,47 @@ public final class RuntimeChannelClient: Sendable {
             return ChannelSyncOutcome(status: .error(reason: "unexpected channel state"), manifest: nil)
         }
         return ChannelSyncOutcome(status: status, manifest: manifest)
+    }
+
+    public func syncFixes(
+        baseUrl: String?,
+        fixesDir: String,
+        target: RuntimeTarget = .macosArm64Darwin,
+        trustedKeys: [TrustedPublicKey] = defaultTrustedPublicKeys(),
+        minChannelSeq: UInt32 = 0,
+        force: Bool = false,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000.0)
+    ) async -> FixesSyncOutcome {
+        let session = FixesChannelSession(
+            config: FixesSyncConfig(
+                baseUrl: baseUrl,
+                fixesDir: fixesDir,
+                target: target,
+                trustedKeys: trustedKeys,
+                minChannelSeq: minChannelSeq,
+                force: force
+            )
+        )
+        var step = session.begin(nowMs: nowMs)
+        while case let .fetch(request) = step {
+            do {
+                let response = try await boundedGet(urlString: request.url, maxBytes: request.maxBytes)
+                step = session.advance(response: response, nowMs: nowMs)
+            } catch is CancellationError {
+                return FixesSyncOutcome(status: .error(reason: "cancelled"), snapshot: nil)
+            } catch let urlError as URLError where urlError.code == .cancelled || Task.isCancelled {
+                return FixesSyncOutcome(status: .error(reason: "cancelled"), snapshot: nil)
+            } catch {
+                if Task.isCancelled {
+                    return FixesSyncOutcome(status: .error(reason: "cancelled"), snapshot: nil)
+                }
+                step = session.failTransport(reason: error.localizedDescription, nowMs: nowMs)
+            }
+        }
+        guard case let .done(status, snapshot) = step else {
+            return FixesSyncOutcome(status: .error(reason: "unexpected fixes channel state"), snapshot: nil)
+        }
+        return FixesSyncOutcome(status: status, snapshot: snapshot)
     }
 
     /// Performs an HTTP GET enforcing a hard `maxBytes` ceiling while streaming.
