@@ -33,6 +33,7 @@ use crate::crypto::hex_encode;
 const BUFFER: usize = 256 * 1024;
 const REPORT_EVERY: u64 = 1 << 20;
 const MAX_PATH: usize = 255;
+const MAX_REL_PATH: usize = 1024;
 const MAX_GNU_LONG_NAME: usize = 4096;
 const MAX_EXCLUDED_FILE_BYTES: u64 = 1 << 20;
 
@@ -132,7 +133,9 @@ pub(crate) struct InternalExtractOptions<'a> {
     pub allow_symlinks: bool,
     pub allow_gnu_long_names: bool,
     pub strip_prefix: Option<&'a str>,
+    pub strip_components: u32,
     pub exclude_from_count: Option<&'a str>,
+    pub writable_files: bool,
 }
 
 /// Verifies `archive` against `digest`, then extracts it into `dest`, which must
@@ -180,7 +183,9 @@ pub fn extract_addon_archive(
             allow_symlinks: false,
             allow_gnu_long_names: true,
             strip_prefix: Some(strip_prefix.as_str()),
+            strip_components: 0,
             exclude_from_count: None,
+            writable_files: false,
         },
         observer.as_ref(),
         &cancel,
@@ -309,7 +314,43 @@ fn unpack(
         count: &consumed,
         hasher: &extract_hasher,
     };
-    let mut tar = Archive::new(XzReader::new(file, false));
+    let summary = unpack_tar_stream(
+        XzReader::new(file, false),
+        dest,
+        limits,
+        options,
+        progress.cancel,
+        || progress.report(ExtractPhase::Extract, consumed.get()),
+        || {
+            // Re-check the exact compressed bytes delivered to the decompressor so even an
+            // in-place O_TRUNC overwrite on the same inode between verify and unpack fails closed.
+            let extracted_bytes = consumed.get();
+            if extracted_bytes != digest.size {
+                return Err(ArchiveError::SizeMismatch { expected: digest.size, actual: extracted_bytes });
+            }
+            let extracted_sha = hex_encode(&extract_hasher.borrow_mut().finalize_reset());
+            if !extracted_sha.eq_ignore_ascii_case(&digest.sha256) {
+                return Err(ArchiveError::DigestMismatch { expected: digest.sha256.clone(), actual: extracted_sha });
+            }
+            Ok(())
+        },
+    )?;
+    progress.report(ExtractPhase::Extract, consumed.get())?;
+    Ok(summary)
+}
+
+/// Shared safe tar stream unpacker used by both S0/S1 runtime/addon extraction
+/// and Stage T `ArchiveJob` (`TarXz` / `TarGz` / `TarZst`).
+pub(crate) fn unpack_tar_stream<R: Read>(
+    decompressed: R,
+    dest: &Path,
+    limits: ExtractLimits,
+    options: InternalExtractOptions<'_>,
+    cancel: &CancelToken,
+    mut on_progress: impl FnMut() -> Result<(), ArchiveError>,
+    post_stream_check: impl FnOnce() -> Result<(), ArchiveError>,
+) -> Result<ExtractSummary, ArchiveError> {
+    let mut tar = Archive::new(decompressed);
     let mut summary = ExtractSummary { files: 0, bytes: 0 };
     let mut aux_entries = 0u64;
     let max_aux_entries = limits.max_files.saturating_mul(4).max(32);
@@ -318,12 +359,15 @@ fn unpack(
     let mut pending_long_name: Option<Vec<u8>> = None;
     let mut pending_symlinks: Vec<(String, String, String)> = Vec::new();
     let mut seen_entries_ci: HashSet<String> = HashSet::new();
+    let mut seen_dirs_ci: HashSet<String> = HashSet::new();
     let mut symlink_paths_ci: HashSet<String> = HashSet::new();
 
     // Raw entries: GNU long names and pax headers surface explicitly instead of
     // being silently merged, so we only allow GNU 'L' when explicitly requested.
     for entry in tar.entries()?.raw(true) {
-        progress.check()?;
+        if cancel.is_cancelled() {
+            return Err(ArchiveError::Cancelled);
+        }
         let mut entry = entry.map_err(|e| rejected("archive", e))?;
         let header = entry.header();
         if header.as_ustar().is_none() && header.as_gnu().is_none() {
@@ -355,7 +399,7 @@ fn unpack(
             None => header.path_bytes().into_owned(),
         };
         let normalized = normalize_rel_path(&raw_path, kind == EntryType::Directory)?;
-        let path = match options.strip_prefix {
+        let stripped_prefix = match options.strip_prefix {
             Some(prefix) => {
                 if normalized == prefix && kind == EntryType::Directory {
                     continue;
@@ -367,23 +411,49 @@ fn unpack(
             }
             None => normalized,
         };
+        let path = if options.strip_components > 0 {
+            let parts: Vec<&str> = stripped_prefix.split('/').collect();
+            let strip = options.strip_components as usize;
+            if parts.len() <= strip {
+                if kind == EntryType::Directory {
+                    continue;
+                }
+                return Err(rejected(
+                    &stripped_prefix,
+                    format!("path has fewer than {} components to strip", options.strip_components),
+                ));
+            }
+            parts[strip..].join("/")
+        } else {
+            stripped_prefix
+        };
 
         let path_ci = path.to_ascii_lowercase();
-        let target = dest.join(&path);
         match kind {
             EntryType::Directory => {
                 aux_entries += 1;
                 if aux_entries > max_aux_entries {
                     return Err(ArchiveError::OverLimit);
                 }
-                if symlink_paths_ci.contains(&path_ci) {
+                if seen_entries_ci.contains(&path_ci) || symlink_paths_ci.contains(&path_ci) {
                     return Err(rejected(&path, "duplicate entry"));
                 }
-                create_real_dirs_no_symlinks(dest, &path)?;
+                seen_dirs_ci.insert(path_ci);
+                if options.writable_files {
+                    create_real_dirs_ci_no_symlinks(dest, &path)?;
+                } else {
+                    create_real_dirs_no_symlinks(dest, &path)?;
+                }
             }
             EntryType::Regular => {
-                if !seen_entries_ci.insert(path_ci) {
+                if seen_dirs_ci.contains(&path_ci) || !seen_entries_ci.insert(path_ci.clone()) {
                     return Err(rejected(&path, "duplicate entry"));
+                }
+                for ancestor in ancestor_prefixes(&path_ci) {
+                    if seen_entries_ci.contains(ancestor) {
+                        return Err(rejected(&path, "path collides with existing file"));
+                    }
+                    seen_dirs_ci.insert(ancestor.to_owned());
                 }
                 let size = header.size().map_err(|e| rejected(&path, e))?;
                 let executable = header.mode().map_err(|e| rejected(&path, e))? & 0o111 != 0;
@@ -397,31 +467,45 @@ fn unpack(
                 } else if size > MAX_EXCLUDED_FILE_BYTES {
                     return Err(ArchiveError::OverLimit);
                 }
-                if let Some((parent_rel, _)) = path.rsplit_once('/') {
-                    create_real_dirs_no_symlinks(dest, parent_rel)?;
-                }
-                // Created read-only: the open descriptor still writes, and a
-                // duplicate entry fails instead of overwriting the first.
-                let mut out = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(if executable { 0o500 } else { 0o400 })
-                    .open(&target)
-                    .map_err(|e| match e.kind() {
-                        io::ErrorKind::AlreadyExists => rejected(&path, "duplicate entry"),
-                        _ => e.into(),
+                let target = if options.writable_files {
+                    let parent_dir = match path.rsplit_once('/') {
+                        Some((parent_rel, leaf)) => (create_real_dirs_ci_no_symlinks(dest, parent_rel)?, leaf),
+                        None => (dest.to_path_buf(), path.as_str()),
+                    };
+                    parent_dir.0.join(parent_dir.1)
+                } else {
+                    if let Some((parent_rel, _)) = path.rsplit_once('/') {
+                        create_real_dirs_no_symlinks(dest, parent_rel)?;
+                    }
+                    dest.join(&path)
+                };
+                let mode = if options.writable_files {
+                    if executable { 0o700 } else { 0o600 }
+                } else if executable {
+                    0o500
+                } else {
+                    0o400
+                };
+                let mut out =
+                    OpenOptions::new().write(true).create_new(true).mode(mode).open(&target).map_err(|e| {
+                        match e.kind() {
+                            io::ErrorKind::AlreadyExists => rejected(&path, "duplicate entry"),
+                            _ => e.into(),
+                        }
                     })?;
                 loop {
+                    if cancel.is_cancelled() {
+                        return Err(ArchiveError::Cancelled);
+                    }
                     let n = entry.read(&mut buffer).map_err(|e| rejected(&path, e))?;
                     if n == 0 {
                         break;
                     }
                     out.write_all(&buffer[..n])?;
-                    // Paced by bytes written: runtimes hold long runs that compress to almost nothing.
                     since_report += n as u64;
                     if since_report >= REPORT_EVERY {
                         since_report = 0;
-                        progress.report(ExtractPhase::Extract, consumed.get())?;
+                        on_progress()?;
                     }
                 }
             }
@@ -446,39 +530,28 @@ fn unpack(
         return Err(rejected("././@LongLink", "GNU long name without following entry"));
     }
 
-    // Read the xz stream to its end so its index and the last block's check are verified.
+    // Drain the compressed stream to EOF so trailers / CRC / xz index are verified.
     io::copy(&mut tar.into_inner(), &mut io::sink()).map_err(|e| rejected("archive", e))?;
-
-    // Re-check the exact compressed bytes delivered to the decompressor so even an
-    // in-place O_TRUNC overwrite on the same inode between verify and unpack fails closed.
-    let extracted_bytes = consumed.get();
-    if extracted_bytes != digest.size {
-        return Err(ArchiveError::SizeMismatch { expected: digest.size, actual: extracted_bytes });
-    }
-    let extracted_sha = hex_encode(&extract_hasher.borrow_mut().finalize_reset());
-    if !extracted_sha.eq_ignore_ascii_case(&digest.sha256) {
-        return Err(ArchiveError::DigestMismatch { expected: digest.sha256.clone(), actual: extracted_sha });
-    }
+    post_stream_check()?;
 
     // Materialize validated symlinks ONLY after every regular file and directory
-    // has been unpacked and the xz stream has verified cleanly.
+    // has been unpacked and the stream has verified cleanly.
     for (rel_path, link_target, resolved_rel) in &pending_symlinks {
-        progress.check()?;
+        if cancel.is_cancelled() {
+            return Err(ArchiveError::Cancelled);
+        }
         let rel_ci = rel_path.to_ascii_lowercase();
         let resolved_ci = resolved_rel.to_ascii_lowercase();
-        // Reject if any ancestor of this symlink is itself a symlink (case-insensitive for APFS).
         for ancestor in ancestor_prefixes(&rel_ci) {
             if symlink_paths_ci.contains(ancestor) {
                 return Err(rejected(rel_path, "symlink under symlink directory"));
             }
         }
-        // Reject chained symlinks (target itself or any intermediate target component is a symlink).
         if symlink_paths_ci.contains(&resolved_ci)
             || ancestor_prefixes(&resolved_ci).iter().any(|p| symlink_paths_ci.contains(*p))
         {
             return Err(rejected(rel_path, "chained symlink target is not allowed"));
         }
-        // Reject if any regular file/dir sits under this symlink path (case-insensitive).
         let prefix = format!("{rel_ci}/");
         if seen_entries_ci.iter().any(|p| p.starts_with(&prefix)) {
             return Err(rejected(rel_path, "symlink collides with directory path"));
@@ -493,8 +566,6 @@ fn unpack(
         })?;
     }
 
-    // Post-creation OS-level canonicalization check: every symlink must resolve
-    // to an existing path strictly inside the canonicalized extraction root.
     if !pending_symlinks.is_empty() {
         let canon_dest = fs::canonicalize(dest)?;
         for (rel_path, _, _) in &pending_symlinks {
@@ -507,12 +578,48 @@ fn unpack(
         }
     }
 
-    progress.report(ExtractPhase::Extract, consumed.get())?;
     Ok(summary)
 }
 
+/// Creates each component of `rel_dir` under `root` without following any symlink,
+/// folding existing directories case-insensitively (for game archives on Android ext4).
+pub(crate) fn create_real_dirs_ci_no_symlinks(root: &Path, rel_dir: &str) -> Result<std::path::PathBuf, ArchiveError> {
+    let mut cur = root.to_path_buf();
+    for part in rel_dir.split('/') {
+        let exact = cur.join(part);
+        let next = if fs::symlink_metadata(&exact).is_ok() {
+            exact
+        } else {
+            let mut found = None;
+            if let Ok(entries) = fs::read_dir(&cur) {
+                for entry in entries.flatten() {
+                    if let Some(name) = entry.file_name().to_str()
+                        && name.eq_ignore_ascii_case(part)
+                    {
+                        found = Some(entry.path());
+                        break;
+                    }
+                }
+            }
+            match found {
+                Some(existing) => existing,
+                None => {
+                    fs::DirBuilder::new().mode(0o700).create(&exact)?;
+                    exact
+                }
+            }
+        };
+        let meta = fs::symlink_metadata(&next)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(rejected(rel_dir, "parent path component is not a real directory"));
+        }
+        cur = next;
+    }
+    Ok(cur)
+}
+
 /// Creates each component of `rel_dir` under `root` without following any symlink.
-fn create_real_dirs_no_symlinks(root: &Path, rel_dir: &str) -> Result<(), ArchiveError> {
+pub(crate) fn create_real_dirs_no_symlinks(root: &Path, rel_dir: &str) -> Result<(), ArchiveError> {
     let mut cur = root.to_path_buf();
     for part in rel_dir.split('/') {
         cur.push(part);
@@ -580,19 +687,21 @@ pub(crate) fn validate_relative_symlink_target(
 }
 
 /// A relative path without empty, `.` or `..` components, backslashes or NULs;
-/// a trailing slash only on directories.
+/// each component `<= 255` UTF-8 bytes (`NAME_MAX`) and total `<= 1024` bytes.
 pub(crate) fn normalize_rel_path(raw: &[u8], directory: bool) -> Result<String, ArchiveError> {
     let display = String::from_utf8_lossy(raw);
     let path = std::str::from_utf8(raw).map_err(|_| rejected(&display, "path is not UTF-8"))?;
     let path = if directory { path.strip_suffix('/').unwrap_or(path) } else { path };
     let reason = if path.is_empty() {
         Some("empty path")
-    } else if path.len() > MAX_PATH {
+    } else if path.len() > MAX_REL_PATH {
         Some("path too long")
     } else if path.starts_with('/') {
         Some("absolute path")
     } else if path.contains(['\\', '\0']) {
         Some("illegal character")
+    } else if path.split('/').any(|part| part.len() > MAX_PATH) {
+        Some("path component too long")
     } else if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
         Some("illegal path component")
     } else {
@@ -942,6 +1051,7 @@ mod tests {
             allow_gnu_long_names: false,
             strip_prefix: None,
             exclude_from_count: Some("amphora-runtime.json"),
+            ..InternalExtractOptions::default()
         };
 
         // 1. Chained symlink escape (M1)

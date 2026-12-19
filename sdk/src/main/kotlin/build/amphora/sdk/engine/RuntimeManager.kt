@@ -36,6 +36,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -252,7 +253,11 @@ public class RuntimeManager internal constructor(
                                 job = stageJob
                             }
                             try {
-                                stageJob.await()
+                                // Synchronously propagate caller cancellation to stageJob so a cancelled
+                                // caller never races ahead of stageJob while waiting on dispatcher resume.
+                                CoreRuntimeBridge.withImmediateCancelHook(onCancel = { stageJob.cancel() }) {
+                                    stageJob.await()
+                                }
                             } catch (e: CancellationException) {
                                 withContext(NonCancellable) {
                                     stageJob.cancelAndJoin()
@@ -586,6 +591,7 @@ public class RuntimeManager internal constructor(
     }
 
     private suspend fun runInstallTicket(ticket: DownloadTicket, keepExtra: Set<String> = emptySet()): RuntimeState {
+        currentCoroutineContext().ensureActive()
         val target = ticket.artifact.toSdk()
         store.inspectInstalled(ticket.artifact)?.let { return RuntimeState.Ready(it.toSdk()) }
         val meter = Meter(target)
@@ -596,6 +602,7 @@ public class RuntimeManager internal constructor(
             val remaining = if (part.length() <= target.size) target.size - part.length() else target.size
             val needed = target.bytes + (if (local == null) remaining else 0) + HEADROOM
             val available = freeSpace(paths.root.apply { mkdirs() })
+            currentCoroutineContext().ensureActive()
             if (available < needed) return RuntimeState.Failed(target, RuntimeError.Storage(needed, available))
 
             val archive =

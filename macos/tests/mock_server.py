@@ -17,6 +17,7 @@ import pathlib
 import re
 import socketserver
 import sys
+import threading
 import urllib.parse
 
 RANGE_RE = re.compile(r"^bytes=(\d+)-(\d*)$")
@@ -85,6 +86,29 @@ def make_handler(root: pathlib.Path):
                 self.end_headers()
                 self.wfile.write(data)
                 self.close_connection = True
+                return
+
+            if path == "/stall":
+                self.send_response(200)
+                self.send_header("Content-Length", "4096")
+                self.end_headers()
+                self.wfile.flush()
+                threading.Event().wait(10.0)
+                return
+
+            if path == "/redirect-to-http":
+                self.send_response(302)
+                self.send_header("Location", "http://evil.example/payload.bin")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            if path.startswith("/redirect-local/"):
+                target = "/" + path[len("/redirect-local/"):]
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
 
             f = self._resolve(path)

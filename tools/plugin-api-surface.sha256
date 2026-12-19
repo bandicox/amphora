@@ -1,6 +1,6 @@
 # :plugin-api public binary API (javap -public -constants), frozen for Protocol v1.0 (M6-Plugin P2). Do not edit by hand.
 # Regenerate after an intentional append-only change: tools/check-plugin-api.sh --update
-sha256:bec4609b34a72c585dbe3ac4ff82c80f385ee5dd8393d4c9b43eb1917e49961a
+sha256:adac7bfa4efdc26eec3f2465bad9658a9b8f05a72379f2a0102742d86f91628a
 public final class build.amphora.plugin.ArtworkKind {
   public static final build.amphora.plugin.ArtworkKind INSTANCE;
   public static final java.lang.String COVER = "cover";
@@ -289,6 +289,7 @@ public class build.amphora.plugin.InstallRequest implements android.os.Parcelabl
   public int describeContents();
   public java.lang.String installedToken;
   public java.lang.String locale;
+  public java.lang.String opId;
   public java.lang.String sourceGameId;
   public java.lang.String variantId;
   public static final android.os.Parcelable$Creator<build.amphora.plugin.InstallRequest> CREATOR;

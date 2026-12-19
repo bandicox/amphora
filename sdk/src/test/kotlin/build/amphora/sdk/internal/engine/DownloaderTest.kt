@@ -1,9 +1,35 @@
 package build.amphora.sdk.internal.engine
 
+import build.amphora.core.ArchiveFormat
+import build.amphora.core.ArchiveJobSpec
+import build.amphora.core.CancelToken
+import build.amphora.core.DigestAlgorithm
+import build.amphora.core.FileItemSpec
+import build.amphora.core.PieceCheck
+import build.amphora.core.PieceContainer
+import build.amphora.core.PieceDecrypt
+import build.amphora.core.PieceSpec
+import build.amphora.core.TransferJobSpec
+import build.amphora.core.TransferLimits
+import build.amphora.core.TransferObserver
+import build.amphora.core.TransferProgress
+import build.amphora.core.TransferSession
+import build.amphora.core.TransferSource
+import build.amphora.core.computeAdler32
+import build.amphora.core.decodePieceBytes
+import build.amphora.core.runArchiveJob
 import com.sun.net.httpserver.HttpServer
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetSocketAddress
+import java.security.MessageDigest
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -201,5 +227,207 @@ class DownloaderTest {
 
         assertEquals(2, calls.get())
         assertArrayEquals(payload, dest.readBytes())
+    }
+
+    @Test
+    fun `native codec matches JCA AES-256-ECB+CBC and ZIP chunk golden vector over JNA`() {
+        val depotKey = ByteArray(32) { (it * 7 + 3).toByte() }
+        val iv = ByteArray(16) { (it + 11).toByte() }
+        val payload = "DepotCore Pure Kotlin Chunk Payload! ".repeat(64).toByteArray(Charsets.UTF_8)
+
+        val zipFrame =
+            ByteArrayOutputStream().use { bos ->
+                ZipOutputStream(bos).use { zos ->
+                    zos.putNextEntry(ZipEntry("chunk"))
+                    zos.write(payload)
+                    zos.closeEntry()
+                }
+                bos.toByteArray()
+            }
+        val keySpec = SecretKeySpec(depotKey, "AES")
+        val ecb = Cipher.getInstance("AES/ECB/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keySpec) }
+        val encIv = ecb.doFinal(iv)
+        val cbc =
+            Cipher.getInstance("AES/CBC/PKCS5Padding").apply {
+                init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(iv))
+            }
+        val wire = encIv + cbc.doFinal(zipFrame)
+
+        val sha1Hex = MessageDigest.getInstance("SHA-1").digest(payload).joinToString("") { "%02x".format(it) }
+        val adler0Hex = "%08x".format(computeAdler32(payload, 0u).toInt())
+
+        val decoded =
+            decodePieceBytes(
+                raw = wire,
+                decrypt = PieceDecrypt.Aes256EcbIvCbc(depotKey),
+                container = PieceContainer.AUTO_VALVE,
+                expectedPlainLen = payload.size.toUInt(),
+                checks =
+                listOf(
+                    PieceCheck(DigestAlgorithm.SHA1, sha1Hex, 0u),
+                    PieceCheck(DigestAlgorithm.ADLER32, adler0Hex, 0u),
+                ),
+            )
+        assertArrayEquals(payload, decoded)
+    }
+
+    @Test
+    fun `ArchiveJob and multi-worker TransferSession run end-to-end over HTTP via HttpUrlConnectionByteFetcher`() {
+        val zipBytes =
+            ByteArrayOutputStream().use { bos ->
+                ZipOutputStream(bos).use { zos ->
+                    zos.putNextEntry(ZipEntry("pkg-root/bin/game.exe"))
+                    zos.write("MZ-ANDROID-ZIP".encodeToByteArray())
+                    zos.closeEntry()
+                    zos.putNextEntry(ZipEntry("pkg-root/readme.txt"))
+                    zos.write("hello".encodeToByteArray())
+                    zos.closeEntry()
+                }
+                bos.toByteArray()
+            }
+        val zipSha = MessageDigest.getInstance("SHA-256").digest(zipBytes).joinToString("") { "%02x".format(it) }
+        server.createContext("/archive.zip") { ex ->
+            ex.sendResponseHeaders(200, zipBytes.size.toLong())
+            ex.responseBody.use { it.write(zipBytes) }
+        }
+
+        val noOpObserver =
+            object : TransferObserver {
+                override fun onProgress(progress: TransferProgress) {}
+
+                override fun onSourceAuthExpired(sourceId: String): TransferSource? = null
+            }
+
+        val archiveDest = File(temp.root, "zip-out")
+        val archiveSummary =
+            runArchiveJob(
+                spec =
+                ArchiveJobSpec(
+                    opId = "android-zip-op",
+                    sources = listOf(TransferSource("local", baseUrl, emptyList(), 10u)),
+                    urlPath = "/archive.zip",
+                    partPath = File(temp.root, "archive.zip.part").path,
+                    destDir = archiveDest.path,
+                    expectedSize = zipBytes.size.toULong(),
+                    maxDownloadBytes = zipBytes.size.toULong(),
+                    digest = PieceCheck(DigestAlgorithm.SHA256, zipSha, 0u),
+                    format = ArchiveFormat.ZIP,
+                    stripComponents = 1u,
+                    maxFiles = 16uL,
+                    maxExtractedBytes = 1_048_576uL,
+                    allowSymlinks = false,
+                    limits = TransferLimits(1u, 2u, 0uL, 0uL, 0uL, 0uL, null),
+                ),
+                fetcher = HttpUrlConnectionByteFetcher("AmphoraTest"),
+                observer = noOpObserver,
+                cancel = CancelToken(),
+            )
+        assertEquals(2L, archiveSummary.files.toLong())
+        assertEquals("MZ-ANDROID-ZIP", File(archiveDest, "bin/game.exe").readText())
+
+        // Multi-worker chunked TransferSession over 4 JVM threads.
+        val gamePayload = ByteArray(64 * 1024) { (it * 19 + 3).toByte() }
+        val chunkSize = 8 * 1024
+        val pieces =
+            (0 until gamePayload.size step chunkSize).mapIndexed { idx, offset ->
+                val end = minOf(offset + chunkSize, gamePayload.size)
+                val slice = gamePayload.copyOfRange(offset, end)
+                val path = "/chunk/$idx"
+                server.createContext(path) { ex ->
+                    ex.sendResponseHeaders(200, slice.size.toLong())
+                    ex.responseBody.use { it.write(slice) }
+                }
+                val sha1 = MessageDigest.getInstance("SHA-1").digest(slice).joinToString("") { "%02x".format(it) }
+                PieceSpec(
+                    urlPath = path,
+                    range = null,
+                    fileOffset = offset.toULong(),
+                    wireLen = slice.size.toUInt(),
+                    plainLen = slice.size.toUInt(),
+                    decrypt = PieceDecrypt.None,
+                    container = PieceContainer.RAW,
+                    checks = listOf(PieceCheck(DigestAlgorithm.SHA1, sha1, 0u)),
+                )
+            }
+        val wholeSha1 = MessageDigest.getInstance("SHA-1").digest(gamePayload).joinToString("") { "%02x".format(it) }
+        val chunkDest = File(temp.root, "chunk-dest")
+        val chunkState = File(temp.root, "chunk-state")
+        val session =
+            TransferSession(
+                spec =
+                TransferJobSpec(
+                    opId = "android-chunk-op",
+                    destDir = chunkDest.path,
+                    stateDir = chunkState.path,
+                    sources = listOf(TransferSource("local", baseUrl, emptyList(), 10u)),
+                    files =
+                    listOf(
+                        FileItemSpec(
+                            relPath = "Game/main.bin",
+                            size = gamePayload.size.toULong(),
+                            wholeCheck = PieceCheck(DigestAlgorithm.SHA1, wholeSha1, 0u),
+                            executable = false,
+                            pieces = pieces,
+                        ),
+                    ),
+                    limits = TransferLimits(4u, 2u, 0uL, 0uL, 0uL, 0uL, null),
+                ),
+                cancel = CancelToken(),
+            )
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val futures =
+                (0 until 4).map {
+                    pool.submit {
+                        session.runWorker(HttpUrlConnectionByteFetcher("AmphoraTest"), noOpObserver)
+                    }
+                }
+            futures.forEach { it.get() }
+        } finally {
+            pool.shutdownNow()
+        }
+        val chunkSummary = session.finish()
+        assertEquals(1L, chunkSummary.files.toLong())
+        assertEquals(pieces.size.toLong(), chunkSummary.piecesDownloaded.toLong())
+        assertArrayEquals(gamePayload, File(chunkDest, "Game/main.bin").readBytes())
+    }
+
+    @Test
+    fun `blocks non-loopback HTTP redirects while allowing valid local redirects`() = runTest {
+        val payload = "redirected-ok".encodeToByteArray()
+        server.createContext("/target") { ex ->
+            ex.sendResponseHeaders(200, payload.size.toLong())
+            ex.responseBody.use { it.write(payload) }
+        }
+        server.createContext("/redir-ok") { ex ->
+            ex.responseHeaders.add("Location", "/target")
+            ex.sendResponseHeaders(302, -1)
+            ex.close()
+        }
+        server.createContext("/redir-evil") { ex ->
+            ex.responseHeaders.add("Location", "http://evil.example/payload")
+            ex.sendResponseHeaders(302, -1)
+            ex.close()
+        }
+
+        val okDest = File(temp.root, "redir-ok.part")
+        Downloader("AmphoraTest", Dispatchers.IO, attempts = 1).download(
+            "$baseUrl/redir-ok",
+            okDest,
+            payload.size.toLong(),
+        ) {}
+        assertArrayEquals(payload, okDest.readBytes())
+
+        val badDest = File(temp.root, "redir-bad.part")
+        try {
+            Downloader("AmphoraTest", Dispatchers.IO, attempts = 1).download(
+                "$baseUrl/redir-evil",
+                badDest,
+                payload.size.toLong(),
+            ) {}
+            fail("expected IOException for non-loopback HTTP redirect")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message.orEmpty().contains("HTTPS or loopback HTTP"))
+        }
     }
 }

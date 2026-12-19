@@ -23,7 +23,7 @@ struct AmphoraKitTests {
             let cliBin = args[3]
 
             try await runAll(baseUrl: baseUrl, serveRoot: serveRoot, workDir: workDir, cliBin: cliBin)
-            print("ALL AmphoraKit macOS S1+S2 E2E tests PASSED (16/16)")
+            print("ALL AmphoraKit macOS S1+S2+T E2E tests PASSED (18/18)")
         } catch {
             fputs("AmphoraKitTests FAILED: \(error)\n", stderr)
             Foundation.exit(1)
@@ -36,7 +36,7 @@ struct AmphoraKitTests {
 
         // 1. ResumableDownloader B3.1 tests
         try await testDownloaderB31(baseUrl: baseUrl, serveRoot: serveRoot, workDir: workDir)
-        print("[PASS] 1/16 ResumableDownloader B3.1 (206 resume, bad Content-Range, unexpected 206, overflow)")
+        print("[PASS] 1/18 ResumableDownloader B3.1 (206 resume, bad Content-Range, unexpected 206, overflow)")
 
         // 2. Build real macOS ustar .tar.xz runtime archives WITH relative symlinks
         let rt29Name = "amphora-macos-wine-12.0-r29"
@@ -130,7 +130,7 @@ struct AmphoraKitTests {
         try expect(!FileManager.default.fileExists(atPath: strayTrash.path), "stray trash must be deleted")
         try expect(initialSnap.source == .bundled, "expected bundled source")
         try expect(initialSnap.installed == nil, "expected missing runtime initially")
-        print("[PASS] 2/16 Startup recover() sweeps .staging-* and .trash-* leftovers")
+        print("[PASS] 2/18 Startup recover() sweeps .staging-* and .trash-* leftovers")
 
         // 3. Fresh HTTP install + macOS relative symlinks + manifest fields + verify()
         let installed29 = try await manager.install()
@@ -147,7 +147,7 @@ struct AmphoraKitTests {
         let verify29 = await manager.verify()
         try expect(verify29.ok, "verify29 failed: \(verify29)")
         try expect(verify29.foundFiles == rt29Meta.files, "expected \(rt29Meta.files) regular files, got \(verify29.foundFiles)")
-        print("[PASS] 3/16 Fresh HTTP install preserves macOS relative symlinks and verify() counts payload files only")
+        print("[PASS] 3/18 Fresh HTTP install preserves macOS relative symlinks and verify() counts payload files only")
 
         // 4. Signed OTA check + sessionBusy guard + transactional v29 -> v30 upgrade retaining N-1
         let rt30Archive = sideloadDir.appendingPathComponent("\(rt30Name).tar.xz")
@@ -185,7 +185,7 @@ struct AmphoraKitTests {
         try expect(snap30.source == .channel && snap30.canRollback, "expected channel + canRollback")
         try expect(snap30.availableUpdate == nil, "availableUpdate should clear when up to date")
         try expect(FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt29Name).path), "N-1 bundled runtime must remain")
-        print("[PASS] 4/16 Signed OTA v29 -> v30 upgrade, sessionBusy guard, N-1 retention")
+        print("[PASS] 4/18 Signed OTA v29 -> v30 upgrade, sessionBusy guard, N-1 retention")
 
         // 5. Cached-manifest race: channel jumps to r32 while r31 is staging -> r31 commits & r32 stays available!
         let rt31Archive = sideloadDir.appendingPathComponent("\(rt31Name).tar.xz")
@@ -244,7 +244,7 @@ struct AmphoraKitTests {
         try expect(snap31.availableUpdate?.recipeId == "2026.12-mac-r32", "r32 must immediately surface as availableUpdate")
         try expect(FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt31Name).path), "r31 dir missing")
         try expect(!FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt32Name).path), "r32 must not be on disk")
-        print("[PASS] 5/16 Cached-manifest race commits exact staged r31 and surfaces r32 immediately")
+        print("[PASS] 5/18 Cached-manifest race commits exact staged r31 and surfaces r32 immediately")
 
         // 6. Offline survival past expiresAt + expired remote rejection
         let futureMs: Int64 = 1_830_000_000_000 // year 2027-12 (well past defaultExpiresAt)
@@ -264,7 +264,7 @@ struct AmphoraKitTests {
             throw TestFailure("expected failed(rejected_expired), got \(expiredCheck)")
         }
         clockState.set(nowMs)
-        print("[PASS] 6/16 Active channel survives offline past expiresAt; expired remote manifest rejected")
+        print("[PASS] 6/18 Active channel survives offline past expiresAt; expired remote manifest rejected")
 
         // 7. Cross-target rejection (android manifest served on macOS endpoint)
         try serveSignedMacChannel(
@@ -283,7 +283,7 @@ struct AmphoraKitTests {
         guard case let .failed(ctCode) = crossTargetCheck, ctCode.hasPrefix("rejected_") else {
             throw TestFailure("expected cross-target rejection, got \(crossTargetCheck)")
         }
-        print("[PASS] 7/16 Cross-target android manifest rejected on macOS channel (\(ctCode))")
+        print("[PASS] 7/18 Cross-target android manifest rejected on macOS channel (\(ctCode))")
 
         // 8. Offline N-1 rollback back to bundled r29 (remove sideload archives first)
         try? FileManager.default.removeItem(at: rt30Archive)
@@ -302,7 +302,7 @@ struct AmphoraKitTests {
         let snapRb = await manager.snapshot()
         try expect(snapRb.source == .bundled && !snapRb.canRollback, "expected bundled after rollback")
         try expect(!FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt31Name).path), "superseded r31 must be reclaimed")
-        print("[PASS] 8/16 Offline N-1 rollback restores bundled r29 and reclaims r31")
+        print("[PASS] 8/18 Offline N-1 rollback restores bundled r29 and reclaims r31")
 
         // 9. Compiled amphora-cli binary E2E check (`status`, `verify`, `uninstall`) using unified Recipe JSON
         let recipeFile = workDir.appendingPathComponent("recipe.json")
@@ -327,7 +327,7 @@ struct AmphoraKitTests {
         ])
         try expect(uninstallOut.contains("uninstalled"), "unexpected cli uninstall: \(uninstallOut)")
         try expect(!FileManager.default.fileExists(atPath: paths.runtimes.appendingPathComponent(rt29Name).path), "uninstall must remove read-only runtime dir")
-        print("[PASS] 9/16 amphora-cli status, verify & uninstall pass end-to-end")
+        print("[PASS] 9/18 amphora-cli status, verify & uninstall pass end-to-end")
 
         // 10. H3: Fresh install -> direct OTA upgrade (bundled never installed) refuses rollback safely
         let freshData = workDir.appendingPathComponent("host-fresh-h3", isDirectory: true)
@@ -369,7 +369,7 @@ struct AmphoraKitTests {
         let afterRbSnap = await freshMgr.snapshot()
         try expect(afterRbSnap.source == .channel && afterRbSnap.activeRecipe.id == "2026.12-mac-r30", "H3: active channel must stay intact")
         try expect(FileManager.default.fileExists(atPath: freshData.appendingPathComponent("runtimes/\(rt30Name)").path), "H3: r30 dir must stay intact")
-        print("[PASS] 10/16 H3 fresh-install direct OTA upgrade refuses rollback safely without deleting active runtime")
+        print("[PASS] 10/18 H3 fresh-install direct OTA upgrade refuses rollback safely without deleting active runtime")
 
         // 11. Cross-repo golden Ed25519 signature vectors (asserted identically across Py, TS, Rust, Kotlin, Swift)
         let goldenPk = hexToData("fafec48f84e32f7bb99ca13cfc136b7faa6b0543977d7752820e58246dffcd74")
@@ -382,7 +382,7 @@ struct AmphoraKitTests {
         let fixesMsg = Data("amphora-channel-v1\nfixes\nall\nv1\n\(String(repeating: "56", count: 32))\n2048\n2026-12-10T07:00:00Z\n2027-01-09T07:00:00Z".utf8)
         let fixesSig = hexToData("7c27e8c561e4b9e056800e0feb26a9159a4a1fae0e7f8bb92d60c2a77eba8c70c145bfd5b8c6fee2313f282704f7c41b58ca589a8698276e65a5061845a09305")
         try expect(verifyEd25519(publicKey: goldenPk, message: fixesMsg, signature: fixesSig), "fixes golden vector failed")
-        print("[PASS] 11/16 Cross-repo golden amphora-channel-v1 Ed25519 vectors (runtime + fixes) verified")
+        print("[PASS] 11/18 Cross-repo golden amphora-channel-v1 Ed25519 vectors (runtime + fixes) verified")
 
         // 12. S2 Unified Recipe parser roundtrip + missing-target rejection + cross-target MacRuntimeManager guard
         let reparsed = try Recipe.parse(json: recipeJson)
@@ -410,7 +410,7 @@ struct AmphoraKitTests {
             _ = try MacSettingsManager(bundledRecipe: androidRecipe, paths: paths)
             throw TestFailure("expected MacSettingsManager to reject Android recipe")
         } catch MacRuntimeError.invalidTarget {}
-        print("[PASS] 12/16 Unified Recipe parser roundtrip, missing-target & cross-target guards")
+        print("[PASS] 12/18 Unified Recipe parser roundtrip, missing-target & cross-target guards")
 
         // 13. S2 macOS SettingsCatalog, UnsupportedPlatform gating, D15 4-layer precedence & SettingsFileStore quarantine
         let s2Root = workDir.appendingPathComponent("s2-settings", isDirectory: true)
@@ -471,7 +471,7 @@ struct AmphoraKitTests {
         let quarantined = s2Paths.settings.appendingPathComponent("global.json.corrupt-\(nowMs)")
         try expect(FileManager.default.fileExists(atPath: quarantined.path), "corrupt global.json must be quarantined")
         try expect(await settingsMgr.lastQuarantinedFile() == quarantined.path, "quarantined path must be surfaced")
-        print("[PASS] 13/16 macOS SettingsCatalog, UnsupportedPlatform gating, D15 precedence & quarantine")
+        print("[PASS] 13/18 macOS SettingsCatalog, UnsupportedPlatform gating, D15 precedence & quarantine")
 
         // 14. S2 Signed /v1/fixes/v1 OTA sync, H1 fixesSeq floor, ?sha= 409 single retry, per-target filtering, downgrade & expiry
         // H1: live seq=5 <= bundled fixesSeq=5 must NOT overwrite bundled fixes!
@@ -554,7 +554,7 @@ struct AmphoraKitTests {
         let expiredFixesSync = await settingsMgr.syncFixes(force: true)
         try expect(expiredFixesSync.statusCode == "rejected_expired", "expired remote fixes must be rejected, got \(expiredFixesSync.statusCode)")
         settingsClock.set(nowMs)
-        print("[PASS] 14/16 Signed /v1/fixes/v1 sync, ?sha= 409 retry, macOS filtering, anti-downgrade & offline survival")
+        print("[PASS] 14/18 Signed /v1/fixes/v1 sync, ?sha= 409 retry, macOS filtering, anti-downgrade & offline survival")
 
         // 15. S2 Full-snapshot semantics: verified empty OTA replaces bundled; tamper or stamp bump restores bundled
         try serveSignedFixesChannel(
@@ -595,7 +595,7 @@ struct AmphoraKitTests {
         )
         try expect(await settingsUpgraded.loadCachedFixesSnapshot() == nil, "fixesSeq catch-up must purge stale OTA cache")
         try expect((await settingsUpgraded.activeFixes()).count == 1, "fixesSeq catch-up must fall back to bundled fixes")
-        print("[PASS] 15/16 Full-snapshot empty OTA override + cold restart + fixesSeq catch-up purge")
+        print("[PASS] 15/18 Full-snapshot empty OTA override + cold restart + fixesSeq catch-up purge")
 
         // 16. Compiled amphora-cli S2 commands (`settings list/set/get/resolve/reset` incl. `--` values & `fixes match`)
         let cliS2Data = workDir.appendingPathComponent("cli-s2-data", isDirectory: true)
@@ -649,7 +649,250 @@ struct AmphoraKitTests {
             "--data-dir", cliS2Data.path,
         ])
         try expect(resetOut.contains("reset wine.locale"), "unexpected cli reset: \(resetOut)")
-        print("[PASS] 16/16 amphora-cli S2 settings & fixes commands pass end-to-end")
+        print("[PASS] 16/18 amphora-cli S2 settings & fixes commands pass end-to-end")
+
+        // 17. Stage T: ArchiveJob (.tar.xz) & 4-worker TransferSession over real HTTP via URLSessionByteFetcher
+        try await testStageTArchiveAndChunkTransfer(baseUrl: baseUrl, serveRoot: serveRoot, workDir: workDir)
+        print("[PASS] 17/18 Stage T ArchiveJob (.tar.xz) and 4-worker TransferSession pass over URLSessionByteFetcher")
+
+        // 18. Stage T: Native codec cross-language parity (Adler32 seed=0 vs 1, SHA-1/raw decode)
+        let codecPayload = Data(String(repeating: "DepotCore Pure Kotlin Chunk Payload! ", count: 64).utf8)
+        let adler0 = computeAdler32(data: codecPayload, seed: 0)
+        let adler1 = computeAdler32(data: codecPayload, seed: 1)
+        try expect(adler0 != adler1, "Adler32 seed=0 must differ from RFC1950 seed=1")
+        let sha1Hex = Insecure.SHA1.hash(data: codecPayload).map { String(format: "%02x", $0) }.joined()
+        let decoded = try decodePieceBytes(
+            raw: codecPayload,
+            decrypt: .none,
+            container: .raw,
+            expectedPlainLen: UInt32(codecPayload.count),
+            checks: [
+                PieceCheck(algorithm: .sha1, expectedHex: sha1Hex, seed: 0),
+                PieceCheck(algorithm: .adler32, expectedHex: String(format: "%08x", adler0), seed: 0),
+            ]
+        )
+        try expect(decoded == codecPayload, "Swift decodePieceBytes roundtrip mismatch")
+        print("[PASS] 18/18 Stage T native codec & Adler32(seed=0) verified from Swift 6")
+    }
+
+    private static func testStageTArchiveAndChunkTransfer(baseUrl: String, serveRoot: URL, workDir: URL) async throws {
+        // (a) ArchiveJob downloading and extracting a real .tar.xz with stripComponents=1 via URLSessionByteFetcher
+        let tarStage = workDir.appendingPathComponent("t-tar-src", isDirectory: true)
+        let gameRoot = tarStage.appendingPathComponent("outer-pkg/bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: gameRoot, withIntermediateDirectories: true)
+        let exeData = Data("MZ-MACOS-STAGE-T".utf8)
+        let exeSrc = gameRoot.appendingPathComponent("game.exe")
+        try exeData.write(to: exeSrc)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeSrc.path)
+
+        let tarArchive = serveRoot.appendingPathComponent("files/stage-t-game.tar.xz")
+        _ = try runProcess("/usr/bin/tar", [
+            "--format", "ustar",
+            "-cJf", tarArchive.path,
+            "-C", tarStage.path,
+            "outer-pkg",
+        ])
+        let archiveBytes = try Data(contentsOf: tarArchive)
+        let archiveSha = SHA256.hash(data: archiveBytes).map { String(format: "%02x", $0) }.joined()
+
+        let fetcher = URLSessionByteFetcher()
+        defer { fetcher.close() }
+        let observer = NoOpTransferObserver()
+        let archiveDest = workDir.appendingPathComponent("t-archive-out", isDirectory: true)
+        let archivePart = workDir.appendingPathComponent("t-archive.part")
+        let archiveSummary = try runArchiveJob(
+            spec: ArchiveJobSpec(
+                opId: "macos-stage-t-archive",
+                sources: [TransferSource(id: "local", baseUrl: baseUrl, headers: [], weight: 10)],
+                urlPath: "/files/stage-t-game.tar.xz",
+                partPath: archivePart.path,
+                destDir: archiveDest.path,
+                expectedSize: UInt64(archiveBytes.count),
+                maxDownloadBytes: UInt64(archiveBytes.count),
+                digest: PieceCheck(algorithm: .sha256, expectedHex: archiveSha, seed: 0),
+                format: .tarXz,
+                stripComponents: 1,
+                maxFiles: 16,
+                maxExtractedBytes: 1_048_576,
+                allowSymlinks: false,
+                limits: TransferLimits(
+                    maxConcurrency: 1,
+                    maxAttempts: 2,
+                    baseBackoffMs: 0,
+                    maxBackoffMs: 0,
+                    maxBytesPerSec: 0,
+                    minFreeBytes: 0,
+                    availableBytes: nil
+                )
+            ),
+            fetcher: fetcher,
+            observer: observer,
+            cancel: CancelToken()
+        )
+        try expect(archiveSummary.files == 1, "expected 1 extracted file, got \(archiveSummary.files)")
+        try expect(try Data(contentsOf: archiveDest.appendingPathComponent("bin/game.exe")) == exeData, "ArchiveJob extracted bytes mismatch")
+
+        // (b) 4-worker TransferSession downloading 16 chunks concurrently over HTTP
+        let chunkDir = serveRoot.appendingPathComponent("chunks", isDirectory: true)
+        try FileManager.default.createDirectory(at: chunkDir, withIntermediateDirectories: true)
+        let fullPayload = Data((0..<(64 * 1024)).map { UInt8(($0 &* 23 &+ 5) & 0xff) })
+        let chunkSize = 4096
+        var pieces: [PieceSpec] = []
+        var offset = 0
+        var idx = 0
+        while offset < fullPayload.count {
+            let end = min(offset + chunkSize, fullPayload.count)
+            let slice = fullPayload.subdata(in: offset..<end)
+            let chunkName = "c\(idx).bin"
+            try slice.write(to: chunkDir.appendingPathComponent(chunkName))
+            let sha1 = Insecure.SHA1.hash(data: slice).map { String(format: "%02x", $0) }.joined()
+            pieces.append(
+                PieceSpec(
+                    urlPath: "/chunks/\(chunkName)",
+                    range: nil,
+                    fileOffset: UInt64(offset),
+                    wireLen: UInt32(slice.count),
+                    plainLen: UInt32(slice.count),
+                    decrypt: .none,
+                    container: .raw,
+                    checks: [PieceCheck(algorithm: .sha1, expectedHex: sha1, seed: 0)]
+                )
+            )
+            offset = end
+            idx += 1
+        }
+        let wholeSha1 = Insecure.SHA1.hash(data: fullPayload).map { String(format: "%02x", $0) }.joined()
+        let chunkDest = workDir.appendingPathComponent("t-chunks-dest", isDirectory: true)
+        let chunkState = workDir.appendingPathComponent("t-chunks-state", isDirectory: true)
+        let session = try TransferSession(
+            spec: TransferJobSpec(
+                opId: "macos-stage-t-chunks",
+                destDir: chunkDest.path,
+                stateDir: chunkState.path,
+                sources: [TransferSource(id: "local", baseUrl: baseUrl, headers: [], weight: 10)],
+                files: [
+                    FileItemSpec(
+                        relPath: "Game/content.pak",
+                        size: UInt64(fullPayload.count),
+                        wholeCheck: PieceCheck(algorithm: .sha1, expectedHex: wholeSha1, seed: 0),
+                        executable: false,
+                        pieces: pieces
+                    ),
+                ],
+                limits: TransferLimits(
+                    maxConcurrency: 4,
+                    maxAttempts: 2,
+                    baseBackoffMs: 0,
+                    maxBackoffMs: 0,
+                    maxBytesPerSec: 0,
+                    minFreeBytes: 0,
+                    availableBytes: nil
+                )
+            ),
+            cancel: CancelToken()
+        )
+        let workerErrors = WorkerErrorBox()
+        DispatchQueue.concurrentPerform(iterations: 4) { _ in
+            do {
+                try session.runWorker(fetcher: fetcher, observer: NoOpTransferObserver())
+            } catch {
+                workerErrors.record(error)
+            }
+        }
+        if let err = workerErrors.firstError() {
+            throw err
+        }
+        let chunkSummary = try session.finish()
+        try expect(chunkSummary.files == 1 && chunkSummary.piecesDownloaded == UInt64(pieces.count), "unexpected chunk summary: \(chunkSummary)")
+        try expect(try Data(contentsOf: chunkDest.appendingPathComponent("Game/content.pak")) == fullPayload, "chunked output mismatch")
+
+        // (c) Cooperative CancelToken aborts a stalled fetch in <2s without calling cancelActive()
+        let stallCancel = CancelToken()
+        let stallPart = workDir.appendingPathComponent("t-stall.part")
+        let stallStart = Date()
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(150)) {
+            stallCancel.cancel()
+        }
+        do {
+            _ = try downloadFile(
+                spec: FileDownloadSpec(
+                    sources: [TransferSource(id: "local", baseUrl: baseUrl, headers: [], weight: 10)],
+                    urlPath: "/stall",
+                    partPath: stallPart.path,
+                    expectedSize: 4096,
+                    maxDownloadBytes: 4096,
+                    limits: TransferLimits(
+                        maxConcurrency: 1,
+                        maxAttempts: 1,
+                        baseBackoffMs: 0,
+                        maxBackoffMs: 0,
+                        maxBytesPerSec: 0,
+                        minFreeBytes: 0,
+                        availableBytes: nil
+                    )
+                ),
+                fetcher: fetcher,
+                observer: observer,
+                cancel: stallCancel
+            )
+            throw TestFailure("expected Cancelled on stalled download")
+        } catch TransferError.Cancelled {
+            let elapsed = Date().timeIntervalSince(stallStart)
+            try expect(elapsed < 2.0, "CancelToken-only cancellation took too long: \(elapsed)s")
+        }
+
+        // (d) Redirect validation: loopback redirect succeeds, non-loopback HTTP redirect is blocked
+        let redirOkPart = workDir.appendingPathComponent("t-redir-ok.part")
+        _ = try downloadFile(
+            spec: FileDownloadSpec(
+                sources: [TransferSource(id: "local", baseUrl: baseUrl, headers: [], weight: 10)],
+                urlPath: "/redirect-local/files/stage-t-game.tar.xz",
+                partPath: redirOkPart.path,
+                expectedSize: UInt64(archiveBytes.count),
+                maxDownloadBytes: UInt64(archiveBytes.count),
+                limits: TransferLimits(
+                    maxConcurrency: 1,
+                    maxAttempts: 1,
+                    baseBackoffMs: 0,
+                    maxBackoffMs: 0,
+                    maxBytesPerSec: 0,
+                    minFreeBytes: 0,
+                    availableBytes: nil
+                )
+            ),
+            fetcher: fetcher,
+            observer: observer,
+            cancel: CancelToken()
+        )
+        try expect(try Data(contentsOf: redirOkPart) == archiveBytes, "valid loopback redirect mismatch")
+
+        let redirBadPart = workDir.appendingPathComponent("t-redir-bad.part")
+        do {
+            _ = try downloadFile(
+                spec: FileDownloadSpec(
+                    sources: [TransferSource(id: "local", baseUrl: baseUrl, headers: [], weight: 10)],
+                    urlPath: "/redirect-to-http",
+                    partPath: redirBadPart.path,
+                    expectedSize: 16,
+                    maxDownloadBytes: 16,
+                    limits: TransferLimits(
+                        maxConcurrency: 1,
+                        maxAttempts: 1,
+                        baseBackoffMs: 0,
+                        maxBackoffMs: 0,
+                        maxBytesPerSec: 0,
+                        minFreeBytes: 0,
+                        availableBytes: nil
+                    )
+                ),
+                fetcher: fetcher,
+                observer: observer,
+                cancel: CancelToken()
+            )
+            throw TestFailure("expected InvalidSpec for non-loopback HTTP redirect")
+        } catch TransferError.InvalidSpec {
+            // Expected: redirect to http://evil.example is blocked
+        }
     }
 
     private static func testDownloaderB31(baseUrl: String, serveRoot: URL, workDir: URL) async throws {
@@ -994,4 +1237,20 @@ private final class HookBox: @unchecked Sendable {
         }
         if let fn { await fn() }
     }
+}
+
+private final class NoOpTransferObserver: TransferObserver, @unchecked Sendable {
+    func onProgress(progress: TransferProgress) {}
+    func onSourceAuthExpired(sourceId: String) -> TransferSource? { nil }
+}
+
+private final class WorkerErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var err: Error?
+    func record(_ error: Error) {
+        lock.withLock {
+            if err == nil { err = error }
+        }
+    }
+    func firstError() -> Error? { lock.withLock { err } }
 }

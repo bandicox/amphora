@@ -247,10 +247,12 @@ public class PluginHost internal constructor(
         for (active in activeInstalls) {
             val task = synchronized(tasks) { tasks[active.installId] }
             task?.broker?.revoke()
-            liveSessions[active.pluginId]?.let { session ->
-                attempt { session.callWithWatchdog { it.controlInstall(active.installId, InstallAction.CANCEL) } }
-            }
             val record = mutex.withLock { pending[active.installId] }
+            if (record?.pendingStart != true) {
+                liveSessions[active.pluginId]?.let { session ->
+                    attempt { session.callWithWatchdog { it.controlInstall(active.installId, InstallAction.CANCEL) } }
+                }
+            }
             if (record != null) finish(record, task, InstallState.STATUS_CANCELLED, null)
         }
         if (removeInstalledFiles) {
@@ -348,6 +350,9 @@ public class PluginHost internal constructor(
             }
             if (fresh) tryEnableCasefoldDir(gameDir)
         }
+        val effectiveTitle = (title ?: sourceGame?.title)?.trim()?.ifEmpty { null }
+        val opId = UUID.randomUUID().toString()
+        val provisionalId = "$PENDING_START_PREFIX$opId"
         val request =
             InstallRequest().apply {
                 this.sourceGameId = sourceGameId
@@ -356,23 +361,11 @@ public class PluginHost internal constructor(
                 this.verify = verify
                 locale = env.locale()
                 this.allowMetered = allowMetered
+                this.opId = opId
             }
-        val broker = newBroker(gameDir, session.plugin.uid)
-        val callback = HostInstallCallback(session.plugin.uid, env.callingUid)
-        val installId =
-            try {
-                session.callWithWatchdog<String?> { it.startInstall(request, broker, callback) }
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: throw PluginException(pluginError(PluginError.CODE_CORRUPT, "The plugin returned no install id"))
-            } catch (e: Throwable) {
-                broker.revoke()
-                callback.close()
-                throw e
-            }
-        val effectiveTitle = (title ?: sourceGame?.title)?.trim()?.ifEmpty { null }
-        val record =
+        val provisionalRecord =
             InstallRecord(
-                installId = installId,
+                installId = provisionalId,
                 pluginId = pluginId,
                 sourceGameId = sourceGameId,
                 variantId = variantId,
@@ -388,21 +381,85 @@ public class PluginHost internal constructor(
                 ),
                 preferDirectTouch = sourceGame?.preferDirectTouch ?: managed?.preferDirectTouch ?: false,
                 verify = verify,
+                opId = opId,
+                pendingStart = true,
+                allowMetered = allowMetered,
             )
-        val duplicate =
+        // Persist the host-generated opId BEFORE calling startInstall so a host crash between
+        // plugin acceptance and post-RPC commit never leaves an orphan background install (17 §8).
+        mutex.withLock {
+            if (!isPluginEnabledLocked(session.plugin.packageName, pluginId)) {
+                throw PluginException(unavailable(pluginId))
+            }
+            pending[provisionalId] = provisionalRecord
+            saveInstalls()
+        }
+        val provisionalActive = provisionalRecord.toActive().copy(sourceGame = sourceGame)
+        _installs.update { list ->
+            list.filterNot {
+                it.installId == provisionalId ||
+                    (it.isTerminal && it.pluginId == pluginId && it.sourceGameId == sourceGameId)
+            } + provisionalActive
+        }
+        val broker = newBroker(gameDir, session.plugin.uid)
+        val callback = HostInstallCallback(session.plugin.uid, env.callingUid)
+        val installId =
+            try {
+                session.callWithWatchdog<String?> { it.startInstall(request, broker, callback) }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: throw PluginException(pluginError(PluginError.CODE_CORRUPT, "The plugin returned no install id"))
+            } catch (e: Throwable) {
+                broker.revoke()
+                callback.close()
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        if (pending.remove(provisionalId) != null) saveInstalls()
+                    }
+                }
+                _installs.update { list -> list.filterNot { it.installId == provisionalId } }
+                throw e
+            }
+        val record = provisionalRecord.copy(installId = installId, pendingStart = false)
+        var disabledOrCancelled = false
+        var duplicate = false
+        var cancelReturnedId = false
+        withContext(NonCancellable) {
             mutex.withLock {
-                if (installId in pending || synchronized(tasks) { installId in tasks }) {
-                    true
-                } else {
-                    pending[installId] = record
-                    saveInstalls()
-                    false
+                val stillPending = provisionalId in pending
+                val stillEnabled = isPluginEnabledLocked(session.plugin.packageName, pluginId)
+                val idCollision = installId in pending || synchronized(tasks) { installId in tasks }
+                when {
+                    !stillPending || !stillEnabled -> {
+                        if (pending.remove(provisionalId) != null) saveInstalls()
+                        disabledOrCancelled = true
+                        cancelReturnedId = !idCollision
+                    }
+                    idCollision -> {
+                        if (pending.remove(provisionalId) != null) saveInstalls()
+                        duplicate = true
+                    }
+                    else -> {
+                        pending.remove(provisionalId)
+                        pending[installId] = record
+                        saveInstalls()
+                    }
                 }
             }
+        }
+        if (disabledOrCancelled) {
+            broker.revoke()
+            callback.close()
+            _installs.update { list -> list.filterNot { it.installId == provisionalId && !it.isTerminal } }
+            if (cancelReturnedId) {
+                attempt { session.call { it.controlInstall(installId, InstallAction.CANCEL) } }
+            }
+            throw PluginException(unavailable(pluginId))
+        }
         if (duplicate) {
             broker.revoke()
             callback.close()
-            attempt { session.call { it.controlInstall(installId, InstallAction.CANCEL) } }
+            _installs.update { list -> list.filterNot { it.installId == provisionalId } }
+            // Never send CANCEL for a colliding installId: it belongs to an existing active install.
             throw PluginException(
                 pluginError(PluginError.CODE_CORRUPT, "Install id $installId is already in use"),
             )
@@ -411,6 +468,7 @@ public class PluginHost internal constructor(
         _installs.update { list ->
             list.filterNot {
                 it.installId == installId ||
+                    it.installId == provisionalId ||
                     (it.isTerminal && it.pluginId == pluginId && it.sourceGameId == sourceGameId)
             } + active
         }
@@ -429,16 +487,56 @@ public class PluginHost internal constructor(
     public suspend fun controlInstall(installId: String, action: Int) {
         require(action in InstallAction.PAUSE..InstallAction.FORGET) { "Unknown install action $action" }
         ensureLoaded()
-        val active = _installs.value.firstOrNull { it.installId == installId } ?: return
-        val task = synchronized(tasks) { tasks[installId] }
-        if (action == InstallAction.CANCEL) task?.broker?.revoke()
-        val sent = attempt {
-            val session = connect(active.pluginId) ?: throw PluginException(unavailable(active.pluginId))
-            session.callWithWatchdog { it.controlInstall(installId, action) }
+        val initial = _installs.value.firstOrNull { it.installId == installId } ?: return
+        if (action == InstallAction.CANCEL) {
+            synchronized(tasks) { tasks[installId] }?.broker?.revoke()
         }
+        val serialize = action == InstallAction.CANCEL || action == InstallAction.FORGET
+        if (serialize) {
+            installLock(initial.pluginId, initial.sourceGameId).withLock {
+                applyControlInstall(installId, initial, action)
+            }
+        } else {
+            applyControlInstall(installId, initial, action)
+        }
+    }
+
+    private suspend fun applyControlInstall(requestedId: String, initial: ActiveInstall, action: Int) {
+        val active =
+            _installs.value.firstOrNull { it.installId == requestedId }
+                ?: run {
+                    // If a crashed provisional id was just promoted to a real installId while waiting
+                    // for installLock, resolve it via its stable opId so CANCEL/FORGET still takes effect.
+                    val promotedId =
+                        if (requestedId.startsWith(PENDING_START_PREFIX)) {
+                            val opId = requestedId.removePrefix(PENDING_START_PREFIX)
+                            mutex.withLock { pending.values.firstOrNull { it.opId == opId }?.installId }
+                        } else {
+                            null
+                        }
+                    promotedId?.let { id -> _installs.value.firstOrNull { it.installId == id } }
+                }
+                ?: return
+        val effectiveId = active.installId
+        val task = synchronized(tasks) { tasks[effectiveId] }
+        if (action == InstallAction.CANCEL) task?.broker?.revoke()
+        val isPendingStart = mutex.withLock { pending[effectiveId]?.pendingStart == true }
+        val sent =
+            if (isPendingStart) {
+                if (action == InstallAction.PAUSE || action == InstallAction.RESUME) {
+                    Result.failure(PluginException(unavailable(active.pluginId)))
+                } else {
+                    Result.success(Unit)
+                }
+            } else {
+                attempt {
+                    val session = connect(active.pluginId) ?: throw PluginException(unavailable(active.pluginId))
+                    session.callWithWatchdog { it.controlInstall(effectiveId, action) }
+                }
+            }
         when (action) {
             InstallAction.CANCEL -> {
-                val record = mutex.withLock { pending[installId] }
+                val record = mutex.withLock { pending[effectiveId] }
                 if (record != null) finish(record, task, InstallState.STATUS_CANCELLED, null)
             }
             InstallAction.FORGET -> forget(active, task)
@@ -489,7 +587,13 @@ public class PluginHost internal constructor(
                 group.forEach { record -> updateInstall(record.installId) { it.copy(error = unavailable(pluginId)) } }
                 continue
             }
-            group.forEach { attach(session, it) }
+            group.forEach { record ->
+                if (record.pendingStart) {
+                    replayPendingStart(session, record)
+                } else {
+                    attach(session, record)
+                }
+            }
         }
     }
 
@@ -1336,8 +1440,123 @@ public class PluginHost internal constructor(
         }
     }
 
+    private fun isPluginEnabledLocked(packageName: String, pluginId: String): Boolean =
+        registry.any { it.packageName == packageName && it.pluginId == pluginId && !it.signatureChanged }
+
     private fun newBroker(gameDir: File, uid: Int): HostFileBroker =
         HostFileBroker(gameDir, uid, env.callingUid, env.opener, env.allocatable)
+
+    private suspend fun replayPendingStart(session: PluginSession, record: InstallRecord) =
+        installLock(record.pluginId, record.sourceGameId).withLock {
+            val stillValid =
+                mutex.withLock {
+                    pending[record.installId]?.pendingStart == true &&
+                        isPluginEnabledLocked(session.plugin.packageName, record.pluginId)
+                }
+            if (!stillValid) return@withLock
+            val gameDir = File(record.gameDir)
+            try {
+                withContext(io) {
+                    val fresh = !gameDir.isDirectory
+                    if (fresh && !gameDir.mkdirs()) {
+                        throw PluginException(pluginError(PluginError.CODE_STORAGE, "Cannot create $gameDir"))
+                    }
+                    if (fresh) tryEnableCasefoldDir(gameDir)
+                }
+            } catch (e: PluginException) {
+                finish(record, null, InstallState.STATUS_FAILED, e.error)
+                return@withLock
+            }
+            val request =
+                InstallRequest().apply {
+                    sourceGameId = record.sourceGameId
+                    variantId = record.variantId
+                    installedToken = record.installedToken
+                    verify = record.verify
+                    locale = env.locale()
+                    allowMetered = record.allowMetered
+                    opId = record.opId.takeIf { it.isNotEmpty() }
+                }
+            val broker = newBroker(gameDir, session.plugin.uid)
+            val callback = HostInstallCallback(session.plugin.uid, env.callingUid)
+            updateInstall(record.installId) { it.copy(error = null) }
+            val realInstallId =
+                try {
+                    session.callWithWatchdog<String?> { it.startInstall(request, broker, callback) }
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: throw PluginException(
+                            pluginError(PluginError.CODE_CORRUPT, "The plugin returned no install id"),
+                        )
+                } catch (e: Throwable) {
+                    broker.revoke()
+                    callback.close()
+                    if (e is PluginException) {
+                        if (e.error.retryable ||
+                            e.error.code == PluginError.CODE_NETWORK ||
+                            e.error.code == PluginError.CODE_NEEDS_SETUP
+                        ) {
+                            updateInstall(record.installId) { it.copy(error = it.error ?: e.error) }
+                        } else {
+                            finish(record, null, InstallState.STATUS_FAILED, e.error)
+                        }
+                        return@withLock
+                    }
+                    throw e
+                }
+            val confirmed = record.copy(installId = realInstallId, pendingStart = false)
+            var staleOrDisabled = false
+            var duplicate = false
+            var cancelReturnedId = false
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    val stillPending = record.installId in pending
+                    val stillEnabled = isPluginEnabledLocked(session.plugin.packageName, record.pluginId)
+                    val idCollision = realInstallId in pending || synchronized(tasks) { realInstallId in tasks }
+                    when {
+                        !stillPending || !stillEnabled -> {
+                            if (pending.remove(record.installId) != null) saveInstalls()
+                            staleOrDisabled = true
+                            cancelReturnedId = !idCollision
+                        }
+                        idCollision -> {
+                            pending.remove(record.installId)
+                            saveInstalls()
+                            duplicate = true
+                        }
+                        else -> {
+                            pending.remove(record.installId)
+                            pending[realInstallId] = confirmed
+                            saveInstalls()
+                        }
+                    }
+                }
+            }
+            if (staleOrDisabled) {
+                broker.revoke()
+                callback.close()
+                if (cancelReturnedId) {
+                    attempt { session.call { it.controlInstall(realInstallId, InstallAction.CANCEL) } }
+                }
+                return@withLock
+            }
+            if (duplicate) {
+                broker.revoke()
+                callback.close()
+                // Never send CANCEL for a colliding installId: it belongs to an existing active install.
+                updateInstall(record.installId) {
+                    it.copy(
+                        status = InstallState.STATUS_FAILED,
+                        error = pluginError(PluginError.CODE_CORRUPT, "Install id $realInstallId is already in use"),
+                    )
+                }
+                return@withLock
+            }
+            val active = confirmed.toActive()
+            _installs.update { list ->
+                list.filterNot { it.installId == record.installId || it.installId == realInstallId } + active
+            }
+            startTask(confirmed, session, broker, callback)
+        }
 
     private suspend fun attach(session: PluginSession, record: InstallRecord) = attachLock(record.installId).withLock {
         val stillPending = mutex.withLock { record.installId in pending }
@@ -1712,6 +1931,8 @@ public class PluginHost internal constructor(
 
         /** Consecutive plugin deaths without progress/state before auto-reattach pauses (17 §5.2). */
         internal const val MAX_AUTO_RECONNECT_DEATHS: Int = 3
+
+        private const val PENDING_START_PREFIX: String = "pending:"
 
         private val VALID_LAUNCH_ENV_NAME = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
         private const val MAX_LAUNCH_ENV_ENTRIES = 64

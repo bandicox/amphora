@@ -1,7 +1,7 @@
 # :plugin-api ordered AIDL wire layout & base-class abstract methods, frozen for Protocol v1.0.
 # Transaction codes and structured Parcelable fields are strictly append-only (order matters).
 # Regenerate after an intentional append-only change: tools/check-plugin-api.sh --update
-sha256:13cdabc4576a401fb4a491626b525594ea7a6781cef643fbff604b497e13ffa6
+sha256:3ff02ccaf09f0c174f02483b583cc1c72ad127bfeada6b6fc01b39da95a64131
 parcelable CatalogFeed {
   #1 String id;
   #2 String label;
@@ -78,6 +78,7 @@ parcelable InstallRequest {
   #4 boolean verify = false;
   #5 String locale;
   #6 boolean allowMetered = false;
+  #7 @nullable String opId;
 }
 parcelable InstallResult {
   #1 String installId;

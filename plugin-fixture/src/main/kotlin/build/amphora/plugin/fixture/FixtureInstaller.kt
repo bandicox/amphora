@@ -41,12 +41,30 @@ internal class FixtureInstaller(
     private val download: (String) -> InputStream = { URL(it).openStream() },
 ) {
     private val tasks = HashMap<Pair<Int, String>, Task>()
+    private val opIds = HashMap<Pair<Int, String>, String>()
     private val nextId = AtomicInteger()
 
     fun start(uid: Int, game: FixtureGame, req: InstallRequest, sink: FileBroker, cb: InstallCallback): String {
-        val task = Task("${game.id}-${nextId.incrementAndGet()}", game, req, sink, cb)
-        synchronized(tasks) { tasks[uid to task.id] = task }
-        executor.execute(task::run)
+        val opId = req.opId?.takeIf { it.isNotEmpty() }
+        var created: Task? = null
+        val task =
+            synchronized(tasks) {
+                val existing = opId?.let { opIds[uid to it] }?.let { tasks[uid to it] }
+                if (existing != null) {
+                    existing
+                } else {
+                    Task("${game.id}-${nextId.incrementAndGet()}", game, req, sink, cb).also {
+                        tasks[uid to it.id] = it
+                        if (opId != null) opIds[uid to opId] = it.id
+                        created = it
+                    }
+                }
+            }
+        if (created != null) {
+            executor.execute(created!!::run)
+        } else {
+            task.attach(sink, cb)
+        }
         return task.id
     }
 
@@ -56,7 +74,12 @@ internal class FixtureInstaller(
     fun control(uid: Int, installId: String, action: Int) {
         val task = task(uid, installId)
         task.control(action)
-        if (action == InstallAction.FORGET) synchronized(tasks) { tasks.remove(uid to installId) }
+        if (action == InstallAction.FORGET) {
+            synchronized(tasks) {
+                tasks.remove(uid to installId)
+                task.req.opId?.takeIf { it.isNotEmpty() }?.let { opIds.remove(uid to it) }
+            }
+        }
     }
 
     private fun task(uid: Int, installId: String): Task = synchronized(tasks) { tasks[uid to installId] }

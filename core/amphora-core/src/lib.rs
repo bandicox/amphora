@@ -11,6 +11,7 @@ mod fixes;
 mod recipe;
 mod runtime;
 mod settings;
+mod transfer;
 
 pub use archive::{
     ArchiveDigest, ArchiveError, CancelToken, ExtractLimits, ExtractObserver, ExtractPhase, ExtractProgress,
@@ -53,3 +54,13 @@ pub use settings::validation::{
     effective_steam_app_id, parse_dll_overrides, parse_env_lines, parse_resolution, resolve_resolution,
     split_launch_args, validate_catalog_setting,
 };
+pub use transfer::archive_job::run_archive_job;
+pub use transfer::chunk_job::{TransferSession, run_transfer_job};
+pub use transfer::codec::{compute_adler32, decode_piece_bytes};
+pub use transfer::model::{
+    ArchiveFormat, ArchiveJobSpec, ByteFetcher, ByteRange, DigestAlgorithm, FetchRequest, FileDownloadSpec,
+    FileItemSpec, HeaderPair, PieceCheck, PieceContainer, PieceDecrypt, PieceSpec, TransferError, TransferJobSpec,
+    TransferLimits, TransferObserver, TransferPhase, TransferProgress, TransferSource, TransferStreamSink,
+    TransferSummary,
+};
+pub use transfer::stream::download_file;

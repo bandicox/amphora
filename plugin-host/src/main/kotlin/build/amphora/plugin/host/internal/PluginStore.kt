@@ -40,6 +40,11 @@ internal data class InstallRecord(
     val controllerSupport: Int = 0,
     val preferDirectTouch: Boolean = false,
     val verify: Boolean = false,
+    /** Host-generated operation ID persisted before calling `startInstall` (17 §8 / Fable §3.9). */
+    val opId: String = "",
+    /** True while `startInstall` has been persisted locally but has not yet committed a plugin `installId`. */
+    val pendingStart: Boolean = false,
+    val allowMetered: Boolean = false,
 )
 
 @Serializable

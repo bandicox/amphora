@@ -9,4 +9,6 @@ parcelable InstallRequest {
     boolean verify = false;
     String locale;
     boolean allowMetered = false;
+    /** Host-generated idempotency key persisted before startInstall (17 §8). */
+    @nullable String opId;
 }

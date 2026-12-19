@@ -183,11 +183,13 @@ internal class FakePlugin(var pluginId: String = PLUGIN_ID) : IGameSourcePlugin.
     val callbacks = ConcurrentHashMap<String, IInstallCallback>()
     val terminal = ConcurrentHashMap<String, InstallState>()
     var onAttach: ((String) -> Unit)? = null
+    var onStartInstall: ((InstallRequest) -> Unit)? = null
     var onHandshake: (() -> Unit)? = null
     var onPrepareLaunch: ((LaunchPrepareRequest, IFileBroker, IFileBroker) -> LaunchPlan?)? = null
     var onSyncSaves: ((SyncRequest, IFileBroker, ISyncProgress?) -> SyncResult)? = null
     var fixedInstallId: String? = null
     private val nextId = AtomicInteger()
+    private val opIds = ConcurrentHashMap<String, String>()
 
     override fun handshake(host: HostInfo): PluginInfo {
         calls += "handshake"
@@ -229,13 +231,20 @@ internal class FakePlugin(var pluginId: String = PLUGIN_ID) : IGameSourcePlugin.
     }
 
     override fun startInstall(req: InstallRequest, sink: IFileBroker, cb: IInstallCallback): String {
-        val id = fixedInstallId ?: "install-${nextId.incrementAndGet()}"
+        onStartInstall?.invoke(req)
+        val opId = req.opId?.takeIf { it.isNotEmpty() }
+        val existingId = opId?.let { opIds[it] }
+        val id =
+            existingId
+                ?: fixedInstallId
+                ?: "install-${nextId.incrementAndGet()}"
+        if (opId != null && existingId == null) opIds[opId] = id
         calls += "start(${req.sourceGameId},${req.variantId},${req.installedToken})"
         requests += req
         brokers[id] = sink
         callbacks[id] = cb
         // Reported before the install id is returned: the host must not lose it.
-        cb.onState(state(id, InstallState.STATUS_RUNNING))
+        cb.onState(terminal[id] ?: state(id, InstallState.STATUS_RUNNING))
         return id
     }
 

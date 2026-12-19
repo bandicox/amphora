@@ -18,6 +18,7 @@ import build.amphora.plugin.host.internal.InstallEvent
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -28,6 +29,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -574,10 +576,12 @@ class PluginHostOrchestrationTest {
             }
         assertEquals(PluginError.CODE_CORRUPT, ex.error.code)
 
-        // First install must still be alive and tracked with its original game id.
+        // First install must still be alive and tracked with its original game id,
+        // and the colliding duplicate must NEVER trigger CANCEL on the innocent active install.
         val active = f.host.installs.value.single { it.installId == "shared-install-1" }
         assertEquals("game-1", active.sourceGameId)
         assertFalse(active.isTerminal)
+        assertTrue(plugin.calls.none { it == "control(shared-install-1,${InstallAction.CANCEL})" })
     }
 
     @Test
@@ -982,4 +986,118 @@ class PluginHostOrchestrationTest {
             assertEquals(before.lastCloudSyncStatus, after.lastCloudSyncStatus)
             assertTrue(after.cloudPendingUpload)
         }
+
+    @Test
+    fun `install persists opId before startInstall and replays cleanly after crash before commit`() =
+        runBlocking<Unit> {
+            val plugin = FakePlugin()
+            val first = enabledFixture(plugin)
+
+            // Capture a filesystem snapshot of installs.json RIGHT INSIDE startInstall, simulating a
+            // host SIGKILL after pre-persist & plugin acceptance but before post-RPC commit.
+            var snapshotJson: String? = null
+            plugin.onStartInstall = {
+                snapshotJson = first.store.installsFile.readText()
+            }
+            val committed = first.host.install(PLUGIN_ID, "game-1", "windows", allowMetered = true)
+            assertNotNull(snapshotJson)
+            first.scope.cancel()
+
+            // Verify the pre-RPC snapshot already persisted opId + pendingStart=true before startInstall returned.
+            val preRecords = first.store.apply { installsFile.writeText(snapshotJson!!) }.readInstalls()
+            val pre = preRecords.single()
+            assertTrue(pre.pendingStart)
+            assertTrue(pre.opId.isNotEmpty())
+            assertTrue(pre.installId.startsWith("pending:"))
+            assertTrue(pre.allowMetered)
+
+            // Restart host on the crashed disk snapshot: reconnectPendingInstalls must replay startInstall
+            // carrying the exact persisted opId so the plugin deduplicates to the original installId.
+            plugin.onStartInstall = null
+            val library = FakeLibrary()
+            val recovered = HostFixture(tmp.root, plugin = plugin, library = library).also { fixtures += it }
+            recovered.host.reconnectPendingInstalls()
+
+            val active = recovered.awaitStatus(committed.installId, InstallState.STATUS_RUNNING)
+            assertEquals(committed.installId, active.installId)
+            val persisted = recovered.store.readInstalls().single()
+            assertFalse(persisted.pendingStart)
+            assertEquals(pre.opId, persisted.opId)
+            assertEquals(pre.opId, plugin.requests.last().opId)
+            assertEquals(committed.installId, persisted.installId)
+            assertTrue(plugin.requests.last().allowMetered)
+
+            plugin.finish(committed.installId)
+            recovered.awaitStatus(committed.installId, InstallState.STATUS_DONE)
+            assertEquals(1, library.added.size)
+            assertTrue(recovered.store.readInstalls().isEmpty())
+        }
+
+    @Test
+    fun `cancelling a crashed pendingStart install cleans up without sending provisional id to plugin`() =
+        runBlocking<Unit> {
+            val plugin = FakePlugin()
+            val first = enabledFixture(plugin)
+            var snapshotJson: String? = null
+            plugin.onStartInstall = { snapshotJson = first.store.installsFile.readText() }
+            first.host.install(PLUGIN_ID, "game-1", "windows")
+            first.scope.cancel()
+
+            first.store.installsFile.writeText(snapshotJson!!)
+            plugin.calls.clear()
+
+            val recovered = HostFixture(tmp.root, plugin = plugin).also { fixtures += it }
+            val provisional = recovered.host.installs.await { it.isNotEmpty() }.single()
+            assertTrue(provisional.installId.startsWith("pending:"))
+
+            recovered.host.controlInstall(provisional.installId, InstallAction.CANCEL)
+            recovered.awaitStatus(provisional.installId, InstallState.STATUS_CANCELLED)
+            assertTrue(recovered.store.readInstalls().isEmpty())
+            assertTrue(plugin.calls.none { it.startsWith("control(pending:") })
+        }
+
+    @Test
+    fun `synchronous startInstall refusal removes provisional opId record`() = runBlocking<Unit> {
+        val plugin = FakePlugin().apply {
+            onStartInstall = {
+                throw IllegalStateException("[plugin-error:${PluginError.CODE_STORAGE}:0] Disk full")
+            }
+        }
+        val f = enabledFixture(plugin)
+        val ex = assertThrows(PluginException::class.java) {
+            runBlocking { f.host.install(PLUGIN_ID, "game-1", "windows") }
+        }
+        assertEquals(PluginError.CODE_STORAGE, ex.error.code)
+        assertTrue(f.store.readInstalls().isEmpty())
+        assertTrue(f.host.installs.value.isEmpty())
+    }
+
+    @Test
+    fun `concurrent disable while startInstall is in flight revokes broker and blocks commit`() = runBlocking<Unit> {
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val plugin = FakePlugin().apply {
+            onStartInstall = {
+                entered.complete(Unit)
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val f = enabledFixture(plugin)
+
+        val installJob = async(Dispatchers.Default) { runCatching { f.host.install(PLUGIN_ID, "game-1", "windows") } }
+        withTimeout(5_000) { entered.await() }
+
+        // Disable the plugin while startInstall is suspended in Binder.
+        f.host.disable(PLUGIN_PKG)
+        assertTrue(f.store.readRegistry().isEmpty())
+
+        release.countDown()
+        val outcome = withTimeout(5_000) { installJob.await() }
+        assertTrue("install must fail after concurrent disable", outcome.isFailure)
+        assertTrue(outcome.exceptionOrNull() is PluginException)
+        assertTrue(f.store.readInstalls().isEmpty())
+        assertTrue(f.host.installs.value.none { !it.isTerminal })
+        val broker = plugin.brokers.values.single()
+        assertThrows(SecurityException::class.java) { broker.stat("") }
+    }
 }

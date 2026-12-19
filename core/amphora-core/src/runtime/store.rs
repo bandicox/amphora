@@ -358,6 +358,7 @@ impl RuntimeStore {
             allow_gnu_long_names: false,
             strip_prefix: None,
             exclude_from_count: Some(RUNTIME_MANIFEST_FILE_NAME),
+            ..InternalExtractOptions::default()
         };
 
         let summary = extract_archive_internal(
