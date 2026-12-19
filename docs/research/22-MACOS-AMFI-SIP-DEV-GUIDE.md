@@ -8,7 +8,7 @@
 
 ## 一、核心结论
 
-- 内部开发阶段不需要付费 Apple Developer 账号，也不做「零 entitlement 妥协」（坚持完整 XNU 4K 页 + 硬件 x86-TSO；对外公开发布 `.dmg` / OTA 前再正式申请 Apple Developer ID 与 `com.apple.developer.cross-architecture-support` Provisioning Profile）。
+- 内部开发阶段不需要付费 Apple Developer 账号，也不做「零 entitlement 妥协」（坚持完整 XNU 4K 页 + 硬件 x86-TSO；**2026-12-19 确认**：`com.apple.developer.cross-architecture-support` 为付费 Apple Developer 账号后台自助勾选能力，支持 Developer ID 分发、无需特批；对外公开发布前再开通付费账号换正式签名，开发期保持内层 `wine.app` 布局与正式版一致）。
 - 本机拦截点是 **AMFI 拒绝 ad-hoc 签名的受限 entitlement**，不是 SIP 本身。
 - **推荐最小配置**：`csrutil enable --without debug` + [`amfi-allow`](https://github.com/Lakr233/amfi-allow) 仅对 `wine.app` 内 loader 放行 cdhash 白名单。
   - 全关 SIP（`csrutil disable`）是超集、也能跑，但不是目标态（若机器已全关，不必为了工具专门进 Recovery 切回）。

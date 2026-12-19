@@ -45,7 +45,6 @@ class SessionFinalizerTest {
         paths = AmphoraPaths(temp.newFolder("files"), temp.newFolder("cache"), temp.newFolder("sideload"))
         recipe =
             Recipe(
-                format = Recipe.FORMAT,
                 id = "test-recipe",
                 runtime = RuntimeArtifact("test-runtime", "http://127.0.0.1:1/rt.tar.xz", "ab", 0, 0, 0),
                 components = setOf(Component.Wine),
@@ -55,7 +54,6 @@ class SessionFinalizerTest {
             InstalledRuntime(
                 manifest =
                 RuntimeManifest(
-                    format = RuntimeManifest.FORMAT,
                     name = "test-runtime",
                     abi = "arm64-v8a",
                     minSdk = 30,

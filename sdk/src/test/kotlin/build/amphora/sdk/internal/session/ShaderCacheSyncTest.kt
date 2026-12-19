@@ -163,7 +163,6 @@ class ShaderCacheSyncTest {
         val dir = tmp.newFolder("rt-${System.nanoTime()}")
         val manifest =
             RuntimeManifest(
-                format = RuntimeManifest.FORMAT,
                 name = "test-rt",
                 abi = "arm64-v8a",
                 minSdk = 30,

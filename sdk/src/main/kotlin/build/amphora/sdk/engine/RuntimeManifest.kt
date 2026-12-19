@@ -9,7 +9,7 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 public data class RuntimeManifest(
-    val format: Int,
+    val target: String = TARGET_ANDROID,
     val name: String,
     val abi: String,
     val minSdk: Int,
@@ -34,13 +34,13 @@ public data class RuntimeManifest(
     val files: Int,
     val bytes: Long,
 ) {
-    /** Manifest file name and schema constants. */
+    /** Manifest file name and target constants. */
     public companion object {
         /** The file's name at the runtime root. */
         public const val FILE_NAME: String = "amphora-runtime.json"
 
-        /** The manifest schema version this SDK reads. */
-        public const val FORMAT: Int = 1
+        /** Canonical target identifier for Android ARM64 Bionic runtimes. */
+        public const val TARGET_ANDROID: String = "android-arm64-bionic"
     }
 }
 

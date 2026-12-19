@@ -36,9 +36,9 @@ def validate_artifact(name: str, obj: Any) -> dict[str, Any]:
     return obj
 
 
-def export_manifest(recipe: dict[str, Any], protocol: int, updated_at: str, notes: str) -> dict[str, Any]:
-    if recipe.get("format") != 1:
-        raise ValueError(f"unsupported recipe format: {recipe.get('format')!r}")
+def export_manifest(
+    recipe: dict[str, Any], target: str, protocol: int, updated_at: str, notes: str
+) -> dict[str, Any]:
     if protocol < 1:
         raise ValueError(f"protocol must be >= 1, got {protocol}")
     recipe_id = recipe.get("id")
@@ -50,7 +50,7 @@ def export_manifest(recipe: dict[str, Any], protocol: int, updated_at: str, note
         raise ValueError("recipe.components must include 'wine'")
 
     manifest: dict[str, Any] = {
-        "format": 1,
+        "target": target,
         "protocol": protocol,
         "id": recipe_id.strip(),
         "updatedAt": updated_at,
@@ -69,7 +69,8 @@ def export_manifest(recipe: dict[str, Any], protocol: int, updated_at: str, note
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export Amphora runtime channel manifest from recipe.json.")
-    parser.add_argument("--protocol", type=int, default=1, help="Host-to-wineandroid.drv protocol version (default: 1)")
+    parser.add_argument("--target", default="android-arm64-bionic", help="Runtime target slug (default: android-arm64-bionic)")
+    parser.add_argument("--protocol", type=int, default=1, help="Host-to-runtime protocol version (default: 1)")
     parser.add_argument("--recipe", type=Path, default=RECIPE_PATH, help="Source recipe.json path")
     parser.add_argument("--output", type=Path, required=True, help="Output manifest JSON path (e.g. out/p1.json)")
     parser.add_argument("--updated-at", default=None, help="ISO-8601 UTC timestamp (default: current UTC time)")
@@ -78,7 +79,7 @@ def main() -> int:
 
     recipe = json.loads(args.recipe.read_text(encoding="utf-8"))
     updated_at = args.updated_at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    manifest = export_manifest(recipe, args.protocol, updated_at, args.notes)
+    manifest = export_manifest(recipe, args.target, args.protocol, updated_at, args.notes)
     payload = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(payload)

@@ -55,6 +55,7 @@ jobs:
         uses: amphora-build/amphora-cache/.github/actions/publish-runtime@main
         with:
           recipe: sdk/src/main/assets/amphora/recipe.json
+          target: android-arm64-bionic
           protocol: "1"
           signing-private-key: ${{ secrets.SIGNING_PRIVATE_KEY }}
           merge-token: ${{ secrets.MERGE_TOKEN }}
@@ -74,7 +75,7 @@ jobs:
             -H "Authorization: Bearer $GH_TOKEN" \
             https://api.github.com/repos/amphora-build/amphora-cache/dispatches \
             -d "$payload"
-          payload_rt=$(printf '{"event_type":"publish-runtime","client_payload":{"source_repo":"%s","source_ref":"%s","protocol":1,"force":%s}}' \
+          payload_rt=$(printf '{"event_type":"publish-runtime","client_payload":{"source_repo":"%s","source_ref":"%s","target":"android-arm64-bionic","protocol":1,"force":%s}}' \
             "${{ github.repository }}" "${{ github.sha }}" "$FORCE")
           curl -fsSL -X POST \
             -H "Accept: application/vnd.github+json" \

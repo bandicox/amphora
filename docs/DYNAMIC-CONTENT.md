@@ -8,7 +8,7 @@
 
 | 频道 | 路径 | R2 对象前缀 | Ed25519 签名域与 Canonical Payload | 兼容保护 | 更新节奏 |
 |---|---|---|---|---|---|
-| **1. Runtime 频道**（Wine/FEX/DXVK/vkd3d/Turnip + Mono） | `GET /v1/runtime/p<N>.meta.json`<br>`GET /v1/runtime/p<N>.json` | `runtime/p<N>.{meta.json,json}` | `amphora-runtime-v1\n{protocol}\n{format}\n{sha256_lower}\n{size}\n{updatedAt}` | 按宿主↔`wineandroid.drv` 协议号 `p<N>` 隔离（当前 `p1`）；不兼容协议绝不推给旧 APK；APK 内置 `assets/amphora/recipe.json` 兜底 | 按周/按需（可独立于 APK 升级 Mesa/DXVK/FEX/Wine 补丁） |
+| **1. Runtime 频道**（Wine/FEX/DXVK/vkd3d/Turnip + Mono，按 target 隔离） | `GET /v1/runtime/<target>/p<N>.meta.json`<br>`GET /v1/runtime/<target>/p<N>.json` | `runtime/<target>/p<N>.{meta.json,json}` | `amphora-channel-v1\nruntime\n{target}\np{protocol}\n{sha256_lower}\n{size}\n{updatedAt}\n{expiresAt}` | 按 `target`（`android-arm64-bionic` / `macos-arm64-darwin`）与协议号 `p<N>` 隔离；30 天签名 TTL + 每周两次自动续签；强制正 `channelSeq`；`?sha=` 不匹配返回 `409`；内嵌 `recipe.json` 兜底 | 按周/按需（可独立于 App 升级底层组件） |
 | **2. Fixes 频道**（按游戏兼容规则，D15 Layer 3 + 声明式动作） | `GET /v1/fixes/v1.meta.json`<br>`GET /v1/fixes/v1.json` | `fixes/v1.{meta.json,json}` | `amphora-fixes-v1\n{format}\n{sha256_lower}\n{size}\n{updatedAt}` | `values` 按 `SettingsCatalog` 白名单逐键校验；可选声明式动作 `registry` / `iniPatches` / `exeRewrite` / `addons` 由 `GameFixActions` 沙箱执行，旧 SDK 自动 `ignoreUnknownKeys` 向前兼容；优先级 `内置 recipe.fixes < 签名远端 fixes < 用户单游戏设置` | 随时（测好一款游戏即可发布） |
 | **3. Shader 频道**（众包 Fossilize `.foz`） | `GET /v1/foz/:bucket/index.json`<br>`GET /v1/foz/:bucket/:gameId.meta.json`<br>`GET /v1/foz/:bucket/:gameId.foz`<br>`POST /v1/foz/:bucket/:gameId/submit` | `pool/foz/:bucket/...`<br>`inbox/foz/:bucket/...` | `amphora-foz-v1\n{bucket}\n{gameId}\n{sha256_lower}\n{size}\n{updatedAt}` | 按翻译层大版本分桶（如 `dxvk3-vkd3d3`），端侧本地 `fossilize-replay` 编译到当前 GPU | 每 6 小时自动合并 |
 
@@ -21,7 +21,7 @@
 
 | 频道 | SDK 模块 | 本地目录 | TTL / 退避 | 离线与防篡改策略 |
 |---|---|---|---|---|
-| **Runtime** | `RuntimeChannelSync` + `RuntimeManager` | `files/amphora/runtime-channel/p1.{meta.json,json,checked}`<br>`p1.active.{meta.json,json}` | 成功/404: 6h；错误: 30m；503: 6h | 读取与同步均校验 Ed25519 + SHA-256 + HTTPS URL + 单调递增 `channelSeq` 防降级；用户于空闲态显式确认后原子提交 `p1.active.*` 并保留 N-1 内置运行时支持离线一键回退；新版 APK 追平 `channelSeq` 后自动清理 `p1.active.*`；篡改即清除并回退内置 `recipe.json` |
+| **Runtime** | `amphora-core` `RuntimeStore` + `RuntimeManager`（Android）/ `MacRuntimeManager`（macOS） | `files/amphora/runtime-channel/<target>-p1.{envelope.json,checked}`<br>`<target>-p1.active.json` | 成功/404: 6h；错误: 30m；503: 6h | 读取与同步均由 `amphora-core` 校验严格 Ed25519 + `expiresAt` + SHA-256 + HTTPS URL + 单调递增 `channelSeq`/`updatedAt` 防降级；内容绑定 `DownloadTicket` 校验安装后原子切换 `<target>-p1.active.json`，保留 N-1 内置运行时支持离线回退；篡改即清除并回退内置 `recipe.json` |
 | **Fixes** | `GameFixSync` | `files/amphora/fixes/v1.{meta.json,json,checked}` | 成功/404: 6h；错误: 30m；503: 6h | 启动时立即可读本地已验签缓存，后台非阻塞拉取更新并响应式推送到 `SettingsRepository` |
 | **Shader** | `ShaderCacheSync` | `cache/amphora/games/<id>/fossilize/pool/cloud.{foz,sha256,...}` | 命中 6h；未命中 10m；503: 6h | 验签 + SHA-256 + `\x81FOSSILIZEDB` 魔数校验；计量网络限制 ≤ 4 MiB；不阻塞启动 |
 
@@ -51,7 +51,7 @@
 
 2. **发布兼容的 Runtime 频道更新（Runtime 频道）**
    - `amphora-engine` CI 发布新 Runtime Release 后，由 `build.yml`（配 `AMPHORA_PR_TOKEN` 时）自动调用 `ci/open-recipe-pr.py`，以 token 所属账号的身份（`<id>+<login>@users.noreply.github.com`）把 `sdk/src/main/assets/amphora/recipe.json` 的更新（含递增 `id` 与 `channelSeq`）直接推到 `amphora` 的 `main`，不再开 PR（未改宿主↔`wineandroid.drv` JNI/socket 协议时仍属 `protocol = 1`）。
-   - 审核并真机验收合并进 `main` 后，由 `publish-content.yml` 自动导出 `p1.json`、Ed25519 签名并发布到 `/v1/runtime/p1.*`。
+   - 审核并真机验收合并进 `main` 后，由 `publish-content.yml` 自动导出 `p1.json`、Ed25519 签名并发布到 `/v1/runtime/android-arm64-bionic/p1.*`（`amphora-cache` 每周一/四 03:17 UTC 自动定时巡检，临近过期前 10 天自动重签）。
 
 3. **紧急熔断**
    - 在 Cloudflare Dashboard 将 `amphora-cache` Worker 环境变量 `REMOTE_DISABLED` 设为 `"true"`，所有 `/v1/*` 立即返回 `503`，端侧自动退避 6 小时并无缝回退本地已验签缓存或 APK 内置 `recipe.json`。

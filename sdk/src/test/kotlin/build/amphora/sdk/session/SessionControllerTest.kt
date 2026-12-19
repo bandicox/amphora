@@ -12,7 +12,6 @@ import build.amphora.sdk.internal.AmphoraJson
 import build.amphora.sdk.internal.AmphoraPaths
 import build.amphora.sdk.internal.container.PrefixInitializer
 import build.amphora.sdk.internal.engine.Downloader
-import build.amphora.sdk.internal.engine.RuntimeInstaller
 import build.amphora.sdk.internal.engine.TarWriter
 import build.amphora.sdk.internal.engine.TarWriter.Companion.MODE_EXEC
 import build.amphora.sdk.internal.engine.TarWriter.Companion.MODE_FILE
@@ -62,7 +61,6 @@ class SessionControllerTest {
         sideloadArchive = buildArchive(File(paths.sideload!!, "$RUNTIME_NAME.tar.xz"))
         recipe =
             Recipe(
-                format = Recipe.FORMAT,
                 id = "test-recipe",
                 runtime =
                 RuntimeArtifact(
@@ -470,7 +468,6 @@ class SessionControllerTest {
                 scope = scope,
                 io = Dispatchers.IO,
                 downloader = Downloader("AmphoraTest", Dispatchers.IO, attempts = 1),
-                installer = RuntimeInstaller(paths.runtimes),
                 freeSpace = { 10L shl 30 },
             )
         runtime.state.first { it !is RuntimeState.Checking }
@@ -530,7 +527,6 @@ class SessionControllerTest {
     private fun buildArchive(dest: File): File {
         val manifest =
             RuntimeManifest(
-                format = RuntimeManifest.FORMAT,
                 name = RUNTIME_NAME,
                 abi = "arm64-v8a",
                 minSdk = 30,

@@ -3,6 +3,7 @@ package build.amphora.sdk.internal.session
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Build
+import build.amphora.core.verifyEd25519
 import build.amphora.sdk.engine.InstalledRuntime
 import build.amphora.sdk.engine.RuntimeManifest
 import build.amphora.sdk.internal.AmphoraJson
@@ -109,9 +110,9 @@ internal object ShaderCacheSync {
 
     private const val SIGNATURE_DOMAIN = "amphora-foz-v1"
 
-    /** Production `amphora-cache` signing keys by `keyId`; rotate by adding the next key before switching the signer. */
-    internal val TRUSTED_PUBLIC_KEYS: Map<String, ByteArray> =
-        mapOf("amphora-cache-2026-12" to hexBytes("2261e632cf66018879451922133bc3248a77cd47f8f13231d3995ec47ecdc8bb"))
+    /** Production `amphora-cache` signing keys by `keyId` (single source of truth in `amphora-core`). */
+    internal val TRUSTED_PUBLIC_KEYS: Map<String, ByteArray>
+        get() = build.amphora.sdk.internal.engine.CoreRuntimeBridge.defaultTrustedPublicKeysMap()
 
     @Serializable
     internal data class RemotePoolMeta(
@@ -215,7 +216,7 @@ internal object ShaderCacheSync {
         val key = meta.keyId?.let { trustedPublicKeys[it] } ?: return "untrusted_key"
         if (!SIGNATURE_REGEX.matches(signature)) return "malformed_signature"
         val payload = signedPayload(bucket, gameId, meta.sha256.lowercase(), meta.size, meta.updatedAt)
-        return if (Ed25519Verifier.verify(key, payload, hexBytes(signature))) null else "bad_signature"
+        return if (verifyEd25519(key, payload, hexBytes(signature))) null else "bad_signature"
     }
 
     /** True unless the active network is known to be unmetered; `false` without a [Context] (JVM tests). */

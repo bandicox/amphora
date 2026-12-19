@@ -16,7 +16,6 @@ class RecipeTest {
         val recipe = decode(
             """
             {
-              "format": 1,
               "id": "test-1",
               "runtime": {
                 "name": "amphora-wine-test",
@@ -39,7 +38,6 @@ class RecipeTest {
             """,
         )
 
-        assertEquals(Recipe.FORMAT, recipe.format)
         assertEquals("test-1", recipe.id)
         assertEquals(
             RuntimeArtifact(
@@ -66,7 +64,7 @@ class RecipeTest {
         val recipe = decode(
             """
             {
-              "format": 1, "id": "x", "comment": "for humans",
+              "id": "x", "comment": "for humans",
               "runtime": { "name": "n", "url": "u", "sha256": "s", "size": 1, "files": 1, "bytes": 1, "extra": true },
               "components": ["wine"]
             }
@@ -82,7 +80,7 @@ class RecipeTest {
         val recipe = decode(
             """
             {
-              "format": 1, "id": "x", "components": ["wine"],
+              "id": "x", "components": ["wine"],
               "runtime": { "name": "n", "url": "u", "sha256": "s", "size": 1, "files": 1, "bytes": 1 },
               "mono": {
                 "name": "wine-mono", "version": "1.2.3", "url": "https://example.invalid/m.tar.xz",
@@ -101,13 +99,13 @@ class RecipeTest {
     @Test
     fun `missing fields and unknown components are errors`() {
         assertThrows(SerializationException::class.java) {
-            decode("""{ "format": 1, "id": "x", "components": ["wine"] }""")
+            decode("""{ "id": "x", "components": ["wine"] }""")
         }
         assertThrows(SerializationException::class.java) {
             decode(
                 """
                 {
-                  "format": 1, "id": "x", "components": ["dosbox"],
+                  "id": "x", "components": ["dosbox"],
                   "runtime": { "name": "n", "url": "u", "sha256": "s", "size": 1, "files": 1, "bytes": 1 }
                 }
                 """,
@@ -119,7 +117,6 @@ class RecipeTest {
     fun `a recipe survives an encode and decode round trip`() {
         val recipe =
             Recipe(
-                format = Recipe.FORMAT,
                 id = "round-trip",
                 runtime = RuntimeArtifact("n", "https://example.invalid/n.tar.xz", "ab".repeat(32), 1, 2, 3),
                 components = setOf(Component.Wine, Component.Fex),
@@ -132,9 +129,8 @@ class RecipeTest {
     }
 
     @Test
-    fun `the shipped recipe is in the supported format and pins a complete runtime`() {
+    fun `the shipped recipe pins a complete runtime`() {
         val recipe = shippedRecipe()
-        assertEquals(Recipe.FORMAT, recipe.format)
         assertTrue(recipe.id.isNotBlank())
         assertTrue(Component.Wine in recipe.components)
 

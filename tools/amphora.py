@@ -138,7 +138,13 @@ def inspect_device_runtime(device_info: dict[str, Any]) -> dict[str, Any]:
     installed = [l.strip() for l in rt_out.splitlines() if l.strip()] if rc_rt == 0 else []
 
     rc_ota, ota_raw, _ = _run(
-        [adb, "-s", serial, "shell", "run-as build.amphora cat files/amphora/channel/p1.active.json 2>/dev/null"],
+        [
+            adb,
+            "-s",
+            serial,
+            "shell",
+            "run-as build.amphora cat files/amphora/runtime-channel/android-arm64-bionic-p1.active.json 2>/dev/null",
+        ],
         timeout=6.0,
     )
     active_ota: str | None = None

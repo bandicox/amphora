@@ -47,7 +47,6 @@ class FossilizeReplayerTest {
 
     private fun runtime(name: String = "amphora-wine-11.0-aaa-fex-bbb-gfx-111"): InstalledRuntime = InstalledRuntime(
         RuntimeManifest(
-            format = RuntimeManifest.FORMAT,
             name = name,
             abi = "arm64-v8a",
             minSdk = 30,

@@ -207,7 +207,6 @@ class GameFixSyncTest {
         val remote = GameFix(FixMatch(steamAppId = 250900), mapOf("fex.tso" to "off"), "ota override", "Y700")
         val recipe =
             Recipe(
-                format = Recipe.FORMAT,
                 id = "test",
                 runtime = RuntimeArtifact("r", "https://example.invalid/r.tar.xz", "00".repeat(32), 1, 1, 1),
                 components = setOf(Component.Wine, Component.Fex),

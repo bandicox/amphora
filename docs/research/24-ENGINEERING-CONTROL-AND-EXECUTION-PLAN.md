@@ -112,10 +112,10 @@ Amphora 当前最大的风险，**不是代码量超过人脑阅读上限，而�
   - 在 `docs/` 收口 1 页不写动态数字的稳定入口（3 张稳定图 + D1–D21 索引 + `research/` 生命周期表）；
   - 补全插件协议变动时的跨仓消费者构建校验（`amphora-plugin-itch` / `depotcore` 覆盖 `amphora.pluginApiVersion` 编译验证）。
 
-### 阶段 2：主线 1 — 用 `amphora-core` S1 做实战掌控训练
-- [ ] 推进 `21` 定义的 **S1（运行时通道与安装）**：统一跨端 `amphora-runtime.json`（D21：`format: 1` + 必填 `target`）+ `amphora-cache` 分 target 签名通道（含 `expiresAt`）+ Sans-I/O OTA 检查 + 内容绑定 `DownloadTicket` + 流式校验解压与 N-1 回滚。
-- [ ] 接入 Android 并**删除 Kotlin 侧约 1.2–1.5k 行重复通道/安装器代码**（归零 `B3.1` / `B4.3`），同时将 `tools/amphora-mac` 从 `amphora-engine` 迁入 `core/` 共用同一套；待 S1 接入正式路径后再按需评估双线程有界 `xz` 解压。
-- [ ] **掌控交付门槛**：创始人亲定状态机与状态所有权（死守“最终 commit 身份 == 刚校验安装身份”，消除 `RuntimeManager.kt:178–275` 重读 cached manifest 风险），引入第二模型独立设计中断/并发/回滚反例，验收走「预测-验证」。
+### 阶段 2：主线 1 — 用 `amphora-core` S1 做实战掌控训练（**已完成，2026-12-20**）
+- [x] 推进 `21` 定义的 **S1（运行时通道与安装）**：统一无 `format` 跨端 `amphora-runtime.json`（D21：必填 `target` + 统一常规文件计数）+ `amphora-cache` `/v1/runtime/<target>/p<N>` 签名通道（含 `expiresAt`、`amphora-channel-v1` 域前缀与每周两次自动续签）+ 严格 Ed25519 + Sans-I/O OTA 检查 + 内容绑定 `DownloadTicket` + 单 FD 流式校验复算解压、原子切换、N-1 回滚与 `recover()`。
+- [x] 接入 Android 并**删除 Kotlin 侧重复的通道 / 安装器 / tar-xz / Ed25519 代码**（归零 `B3.1` / `B4.3`），同期在本仓落地 `macos/` `AmphoraKit`（Swift 6 宿主库 + `amphora-cli` + 11 项 E2E 测试）实现 Android + macOS 双宿主验收（旧 `amphora-mac` 已删，Linux 暂不做，不上 Play）；待 S1 接入正式路径后再按需评估双线程有界 `xz` 解压。
+- [x] **掌控交付门槛**：死守「最终 commit 身份 == 刚校验安装身份」（消除 `RuntimeManager.kt` 重读 cached manifest 风险），Y700 真机 `m3.37` 安装 + `smoke.sh` **9/9 PASS（49 s）**，并经 Fable 5.2 两轮独立冷审与增量复核放行（含 H1–H4、M1–M8 与 N1–N5 闭环）。
 
 ### 阶段 3：主线 2 — 按 [Doc 23](23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md) 推进底层硬核性能与稳定性
 每项先立基线与推翻条件，再用阶段 1 的准尺子做 ABBA 验收：

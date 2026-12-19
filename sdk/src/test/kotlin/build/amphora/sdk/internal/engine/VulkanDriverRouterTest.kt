@@ -65,7 +65,6 @@ class VulkanDriverRouterTest {
     }
 
     private fun manifest(withWrapper: Boolean = true): RuntimeManifest = RuntimeManifest(
-        format = RuntimeManifest.FORMAT,
         name = "amphora-rt-test",
         abi = "arm64-v8a",
         minSdk = 30,
@@ -177,7 +176,6 @@ class VulkanDriverRouterTest {
     fun `SessionPlanner routes Mali devices to wrapper and creates isolated cache subdirectories`() = runTest {
         val recipe =
             Recipe(
-                format = Recipe.FORMAT,
                 id = "test",
                 components = setOf(Component.Wine, Component.Fex),
                 runtime =

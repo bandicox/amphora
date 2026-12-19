@@ -120,6 +120,7 @@ public class SessionController internal constructor(
     private val endGraceMs: Long = END_GRACE_MS,
     private val killGraceMs: Long = KILL_GRACE_MS,
     private val finalizeDrainMs: Long = FINALIZE_DRAIN_MS,
+    private val runtimeSwitchLock: Mutex = Mutex(),
 ) {
     private val records = SessionRecords(paths.currentSession)
     private val history = LaunchHistory(File(paths.sessions, "launch-history.json"))
@@ -275,8 +276,6 @@ public class SessionController internal constructor(
         extras: LaunchExtras,
         beforeDispatch: suspend (sessionId: String) -> Unit,
     ): LaunchResult {
-        if (runtime.current == null) return LaunchResult.RuntimeNotReady
-        observe()?.let { return LaunchResult.Busy(it) }
         val displayTitle =
             when (target) {
                 is LaunchTarget.Play -> target.game.title
@@ -285,11 +284,21 @@ public class SessionController internal constructor(
                     target.game?.let { "$toolName · ${it.title}" } ?: toolName
                 }
             }
-        if (!launching.compareAndSet(null, SessionState.Launching(displayTitle))) {
-            return LaunchResult.Failed(
-                context.sdkString(R.string.amphora_err_session_already_starting, "Another session is already starting"),
-            )
-        }
+        val preflightFailure: LaunchResult? =
+            runtimeSwitchLock.withLock {
+                if (runtime.current == null) return@withLock LaunchResult.RuntimeNotReady
+                observe()?.let { return@withLock LaunchResult.Busy(it) }
+                if (!launching.compareAndSet(null, SessionState.Launching(displayTitle))) {
+                    return@withLock LaunchResult.Failed(
+                        context.sdkString(
+                            R.string.amphora_err_session_already_starting,
+                            "Another session is already starting",
+                        ),
+                    )
+                }
+                null
+            }
+        if (preflightFailure != null) return preflightFailure
         return try {
             lifecycleLock.withLock {
                 if (runtime.current == null) return LaunchResult.RuntimeNotReady

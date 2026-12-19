@@ -293,7 +293,6 @@ class SettingsRepositoryTest {
     )
 
     private fun recipe(vararg fixes: GameFix) = Recipe(
-        format = Recipe.FORMAT,
         id = "test",
         runtime = RuntimeArtifact("runtime", "https://example.invalid/runtime.tar.gz", "0".repeat(64), 1, 1, 1),
         components = setOf(Component.Wine),

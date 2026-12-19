@@ -1,10 +1,10 @@
 package build.amphora.sdk.internal.engine
 
+import build.amphora.core.verifyEd25519 as coreVerifyEd25519
 import build.amphora.sdk.internal.AmphoraLog
 import build.amphora.sdk.internal.io.toHex
 import build.amphora.sdk.internal.io.writeAtomically
 import build.amphora.sdk.internal.io.writeTextAtomically
-import build.amphora.sdk.internal.session.Ed25519Verifier
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -13,7 +13,7 @@ import java.security.MessageDigest
 
 /**
  * Shared client and verified disk cache for Ed25519-signed JSON channels published on
- * `amphora-cache` (used by `GameFixSync` and `RuntimeChannelSync`).
+ * `amphora-cache` (used by `GameFixSync`; HTTP helper also shared with `CoreRuntimeBridge`).
  *
  * Enforces bounded HTTP responses, TTL/backoff `.checked` markers, 503 6-hour shutdown backoff,
  * Ed25519 signature verification over canonical metadata, SHA-256 + byte-length verification of
@@ -57,7 +57,7 @@ internal object SignedChannelStore {
         val signature = signatureHex ?: return "unsigned"
         val key = keyId?.let { trustedPublicKeys[it] } ?: return "untrusted_key"
         if (!SIGNATURE_REGEX.matches(signature)) return "malformed_signature"
-        return if (Ed25519Verifier.verify(key, payload, hexBytes(signature))) null else "bad_signature"
+        return if (coreVerifyEd25519(key, payload, hexBytes(signature))) null else "bad_signature"
     }
 
     internal fun <M, R> loadCached(dir: File, spec: ChannelSpec<M, R>, trustedPublicKeys: Map<String, ByteArray>): R? {

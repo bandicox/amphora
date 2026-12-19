@@ -55,7 +55,6 @@ class RedistManagerTest {
         baseUrl = "http://127.0.0.1:${server.address.port}"
         val recipe =
             Recipe(
-                format = Recipe.FORMAT,
                 id = "test-recipe",
                 runtime =
                 RuntimeArtifact(

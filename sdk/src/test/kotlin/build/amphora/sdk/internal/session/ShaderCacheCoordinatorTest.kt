@@ -48,7 +48,6 @@ class ShaderCacheCoordinatorTest {
             InstalledRuntime(
                 manifest =
                 RuntimeManifest(
-                    format = RuntimeManifest.FORMAT,
                     name = "test-runtime",
                     abi = "arm64-v8a",
                     minSdk = 30,

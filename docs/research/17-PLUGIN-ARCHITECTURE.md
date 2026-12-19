@@ -1,7 +1,7 @@
 # 17 · 游戏来源插件协议（Game Source Plugin Protocol v1.0）
 
-日期：2026-12-05
-范围：在 **`:sdk` 冻结 `0.2.0`（16 §5 P5，公开面哈希 `7edaf748…`）、D1（接口等第二实现）、D3（不做完整 Steam 客户端）** 不变的前提下，定义一套让社区**以独立 Companion APK** 实现 Steam / itch.io / GOG / Epic / NAS 等"游戏来源"的协议。Amphora 本体**不携带任何商店协议、账号凭据与第三方 TOS 责任**。本文为设计基线（经 v1.0 API 品味收口：18 方法压至 **7 方法**）；拍板后决策回写 `12 §1`，实施证据进 `TRACKING.md`。它取代 15 §七.2 的"`:steam` 模块"路线（15 的协议调研仍可作为社区 Steam 插件参考）。
+日期：2026-12-05（**2026-12-19 终局方向修订**：见文末 §八与新加的「终局方向」说明；本文 §一–§七 仍为当前运行中 Android Companion APK v1.0/v1.1 的现行协议契约）
+范围：在 **`:sdk` 冻结 `0.2.0`（16 §5 P5，公开面哈希 `7edaf748…`）、D1（接口等第二实现）、D3（不做完整 Steam 客户端）** 不变的前提下，定义一套让社区**以独立 Companion APK** 实现 Steam / itch.io / GOG / Epic / NAS 等"游戏来源"的协议。本文为 Android APK v1.0/v1.1 现行基线（经 v1.0 API 品味收口：18 方法压至 **7 方法**）；2026-12-19 经三端架构与沙箱实测评审，确立**跨端单一 Wasm 沙箱插件包**为终局北极星（在 Steam 硬实验 E1 通过前，现有 `amphora-plugin-itch` 与 `depotcore` APK 保持不动，不做 AIDL 换 protobuf 的过渡改动）。
 
 ---
 
@@ -482,7 +482,15 @@ v1.0 的 7 个方法全部由 **in-tree `:plugin-fixture`** 与 **独立仓库 `
 
 ---
 
-## 八、明确不做（仅守真实架构底线）
+## 八、明确不做与 2026-12-19 终局方向修订（仅守真实架构底线）
 
-- **宿主进程内代码注入**：不做进程内 DEX / `.so` 加载、脚本插件（Lua / JS）、任意 `Bundle extras`，也不开放宿主侧 `dlopen` / `LD_PRELOAD` 与引擎核心变量覆写（如 `WINEPREFIX`、`LD_LIBRARY_PATH`、`WINE_COW_STORE`）。
-- **Amphora 本体与第三方商店解耦**：Amphora 核心仓库与 `:sdk` 不实现任何商店协议、不打包或分发任何第三方商店二进制、不托管账号或中转凭据，也不为独立社区插件的实现路线或合规性背书；各类商店运行期适配（包括前缀注册表片段、辅助运行时/包装器、云存档与凭据桥接）统一通过独立 Companion APK + 通用 `1.1` 能力位完成物理隔离。
+- **宿主进程内非受控代码注入**：不做进程内 DEX / `.so` 动态加载、任意 `Bundle extras`，也不开放宿主侧 `dlopen` / `LD_PRELOAD` 与引擎核心变量覆写（如 `WINEPREFIX`、`LD_LIBRARY_PATH`、`WINE_COW_STORE`）。
+- **Amphora 本体与第三方商店协议解耦（2026-12-19 精准收窄）**：Amphora 核心仓库与 `amphora-core` **零商店网络协议、零账号逻辑、零第三方商店二进制**，不为独立社区插件背书。纯字节公开容器格式解码器（如 Steam 分块信封 `VZip` / `VZstd`）可按以下 4 条准入规则实名进入 `amphora-core` 数据面（替代让游戏文件字节穿沙箱）：
+  1. 严格「字节进、字节出」纯函数；
+  2. 不联网、不读账号、不含任何商店服务器地址或凭据标识；
+  3. 格式有公开规范或至少两个独立开源实现；
+  4. 具备来自真实数据的金标准测试向量。
+- **跨端插件终局方向（2026-12-19 拍板，取代"永久双载体"假设）**：
+  - **北极星**：单一 Wasm 沙箱插件包（`wasmi` 解释器，单导出函数、零导入、event-in / effect-out Protobuf 字节）、应用内安装、Android 与 macOS 共用同一份；数据面（下载调度、解密/拆封/解压/校验/写盘）常驻 `amphora-core` 原生速度执行，长连接与定时器归宿主、协议状态机归插件。
+  - **浏览器凭据模型（取代 §一.9 与 §二 中"Amphora 技术上无法接触 token"的表述——在线 Steam 模式写 `auth.bin` 实际早已突破该表述）**：① 密钥槽按 `(pluginId, publisherPubKey)` 严格隔离，Android 用 Keystore 加密落盘、macOS 用钥匙串并排除 Wine 加载器；② 联网按插件清单声明的域名白名单逐次校验；③ 标准 OAuth 由宿主代跑，令牌不暴露给插件；④ 宿主代码不解析任何商店消息；⑤ 日志永不记录密钥槽内容与鉴权头。
+  - **迁移与实验门禁**：现有 `amphora-plugin-itch` 与 `depotcore` APK 在 Steam 硬实验 E1 全部 7 条判据通过前保持不动（仅在 APK 路线上修复 `PluginHost` `op_id` 先落盘再调 `startInstall` 的崩溃孤儿 bug），不做"AIDL 换 protobuf"的过渡改造。

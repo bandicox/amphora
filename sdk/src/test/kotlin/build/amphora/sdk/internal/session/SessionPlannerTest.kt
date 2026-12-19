@@ -616,14 +616,12 @@ class SessionPlannerTest {
     )
 
     private fun recipe(vararg components: Component = arrayOf(Component.Wine)) = Recipe(
-        format = Recipe.FORMAT,
         id = "test",
         runtime = RuntimeArtifact(RUNTIME, "https://example.invalid/$RUNTIME.tar.gz", "0".repeat(64), 1, 1, 1),
         components = components.toSet(),
     )
 
     private fun manifest() = RuntimeManifest(
-        format = RuntimeManifest.FORMAT,
         name = RUNTIME,
         abi = "arm64-v8a",
         minSdk = 28,

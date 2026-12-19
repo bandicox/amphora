@@ -104,6 +104,7 @@ class DownloaderTest {
                 val range = ex.requestHeaders.getFirst("Range")
                 val start = range?.removePrefix("bytes=")?.removeSuffix("-")?.toIntOrNull() ?: 0
                 val slice = payload.copyOfRange(start, payload.size)
+                ex.responseHeaders.add("Content-Range", "bytes $start-${payload.size - 1}/${payload.size}")
                 ex.sendResponseHeaders(206, slice.size.toLong())
                 ex.responseBody.use { it.write(slice) }
             }
@@ -150,6 +151,55 @@ class DownloaderTest {
         val dest = File(temp.root, "oversized.part").apply { writeBytes(ByteArray(payload.size + 100) { 0x7f }) }
         Downloader("AmphoraTest", Dispatchers.IO).download("$baseUrl/exact", dest, payload.size.toLong()) {}
 
+        assertArrayEquals(payload, dest.readBytes())
+    }
+
+    @Test
+    fun `aborts and deletes partial file when server streams past pinned size`() = runTest {
+        val expectedSize = 1024L
+        val oversized = ByteArray(4096) { 0x2a }
+        server.createContext("/overflow") { ex ->
+            // Chunked transfer encoding (no Content-Length) streaming more bytes than pinned
+            ex.sendResponseHeaders(200, 0)
+            ex.responseBody.use { it.write(oversized) }
+        }
+
+        val dest = File(temp.root, "overflow.part")
+        try {
+            Downloader("AmphoraTest", Dispatchers.IO, attempts = 1).download("$baseUrl/overflow", dest, expectedSize) {}
+            fail("expected IOException on byte overflow")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message.orEmpty().contains("more than $expectedSize"))
+            assertTrue("overflow partial file must be deleted", !dest.exists())
+        }
+    }
+
+    @Test
+    fun `rejects HTTP 206 with missing or mismatched Content-Range and recovers on retry`() = runTest {
+        val payload = ByteArray(32 * 1024) { (it * 5).toByte() }
+        val calls = AtomicInteger(0)
+        server.createContext("/bad-206") { ex ->
+            when (calls.incrementAndGet()) {
+                1 -> {
+                    // Bad 206 missing Content-Range: Downloader must reject, delete partial, and retry full
+                    ex.sendResponseHeaders(206, 100)
+                    ex.responseBody.use { it.write(ByteArray(100)) }
+                }
+                else -> {
+                    ex.sendResponseHeaders(200, payload.size.toLong())
+                    ex.responseBody.use { it.write(payload) }
+                }
+            }
+        }
+
+        val dest = File(temp.root, "bad206.part").apply { writeBytes(payload.copyOfRange(0, 4096)) }
+        Downloader("AmphoraTest", Dispatchers.IO, attempts = 2).download(
+            "$baseUrl/bad-206",
+            dest,
+            payload.size.toLong(),
+        ) {}
+
+        assertEquals(2, calls.get())
         assertArrayEquals(payload, dest.readBytes())
     }
 }

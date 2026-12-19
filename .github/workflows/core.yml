@@ -6,9 +6,9 @@ name: core
 on:
   push:
     branches: [main]
-    paths: ["core/**", ".github/workflows/core.yml", ".github/actions/setup-rust/**"]
+    paths: ["core/**", "macos/**", ".github/workflows/core.yml", ".github/actions/setup-rust/**"]
   pull_request:
-    paths: ["core/**", ".github/workflows/core.yml", ".github/actions/setup-rust/**"]
+    paths: ["core/**", "macos/**", ".github/workflows/core.yml", ".github/actions/setup-rust/**"]
   workflow_dispatch:
 
 concurrency:
@@ -49,3 +49,6 @@ jobs:
 
       - name: Swift 6 bindings smoke test
         run: core/swift/smoke.sh
+
+      - name: macOS AmphoraKit + CLI E2E test
+        run: macos/smoke.sh

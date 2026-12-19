@@ -19,3 +19,6 @@ __pycache__/
 # Rust (core/)
 /core/target/
 /core/android/build/
+
+# macOS (AmphoraKit / amphora-cli)
+/macos/.build/

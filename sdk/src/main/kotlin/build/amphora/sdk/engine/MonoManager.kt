@@ -2,20 +2,22 @@ package build.amphora.sdk.engine
 
 import android.content.Context
 import android.os.StatFs
+import build.amphora.core.ArchiveDigest
+import build.amphora.core.ArchiveException
+import build.amphora.core.CancelToken
+import build.amphora.core.ExtractLimits
+import build.amphora.core.ExtractObserver
+import build.amphora.core.ExtractProgress
+import build.amphora.core.extractAddonArchive
 import build.amphora.sdk.R
 import build.amphora.sdk.internal.AmphoraJson
 import build.amphora.sdk.internal.AmphoraLog
 import build.amphora.sdk.internal.AmphoraPaths
 import build.amphora.sdk.internal.engine.Downloader
 import build.amphora.sdk.internal.engine.HttpStatusException
-import build.amphora.sdk.internal.engine.RuntimeMismatchException
-import build.amphora.sdk.internal.engine.TarEntryType
-import build.amphora.sdk.internal.engine.TarFormatException
-import build.amphora.sdk.internal.engine.TarXz
 import build.amphora.sdk.internal.io.deleteTree
 import build.amphora.sdk.internal.io.moveToTrashAndDelete
 import build.amphora.sdk.internal.io.readTextOrNull
-import build.amphora.sdk.internal.io.sha256
 import build.amphora.sdk.internal.io.writeTextAtomically
 import build.amphora.sdk.internal.sdkString
 import java.io.File
@@ -23,6 +25,8 @@ import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -227,34 +231,40 @@ public class MonoManager internal constructor(
             downloading = false
 
             _state.value = AddonState.Installing(artifact)
-            val actual = sha256(part)
-            if (!actual.equals(artifact.sha256, ignoreCase = true)) {
+            deleteTree(staging)
+            staging.parentFile?.mkdirs()
+            val cancelToken = CancelToken()
+            val totals =
+                build.amphora.sdk.internal.engine.CoreRuntimeBridge.withImmediateCancelHook(
+                    onCancel = { cancelToken.cancel() },
+                ) {
+                    extractAddonArchive(
+                        archive = part.path,
+                        dest = staging.path,
+                        digest = ArchiveDigest(artifact.sha256, artifact.size.toULong()),
+                        limits = ExtractLimits(artifact.files.toULong(), artifact.bytes.toULong()),
+                        stripPrefix = artifact.root,
+                        observer = object : ExtractObserver {
+                            override fun onProgress(progress: ExtractProgress) {}
+                        },
+                        cancel = cancelToken,
+                    )
+                }
+            if (totals.files != artifact.files.toULong() || totals.bytes != artifact.bytes.toULong()) {
+                runCatching { deleteTree(staging) }
                 part.delete()
                 pruneEmptyDownloadDir()
-                return AddonResult.Failed(RuntimeError.Integrity(artifact.sha256, actual))
-            }
-
-            deleteTree(staging)
-            if (!staging.mkdirs()) throw IOException("cannot create $staging")
-            val totals =
-                TarXz.extract(
-                    part,
-                    staging,
-                    maxFiles = artifact.files,
-                    maxBytes = artifact.bytes,
-                    gnuLongNames = true,
-                    mapPath = { path, type -> strip(artifact.root, path, type) },
-                ) {}
-            if (totals != TarXz.Totals(artifact.files, artifact.bytes)) {
-                throw RuntimeMismatchException(
-                    "archive holds ${totals.files} files / ${totals.bytes} bytes, recipe says ${artifact.files} / ${artifact.bytes}",
+                return AddonResult.Failed(
+                    RuntimeError.Corrupt(
+                        "archive holds ${totals.files} files / ${totals.bytes} bytes, recipe says ${artifact.files} / ${artifact.bytes}",
+                    ),
                 )
             }
             writeTextAtomically(File(staging, MARKER), AmphoraJson.encodeToString(AddonArtifact.serializer(), artifact))
             val target = paths.mono(artifact.version)
             deleteTree(target)
             if (!staging.renameTo(target)) throw IOException("cannot move Wine Mono into place")
-            // Read-only like the runtime: prefixes link into it. After the move, as in RuntimeInstaller.
+            // Read-only like the runtime: prefixes link into it.
             target.walkBottomUp().filter { it.isDirectory }.forEach { it.setWritable(false, false) }
             part.delete()
             pruneEmptyDownloadDir()
@@ -264,10 +274,54 @@ public class MonoManager internal constructor(
             runCatching { deleteTree(staging) }
             _state.value = inspect(artifact)
             throw e
+        } catch (e: ArchiveException.Cancelled) {
+            runCatching { deleteTree(staging) }
+            _state.value = inspect(artifact)
+            throw CancellationException("cancelled", e)
+        } catch (e: ArchiveException.DigestMismatch) {
+            runCatching { deleteTree(staging) }
+            part.delete()
+            pruneEmptyDownloadDir()
+            AddonResult.Failed(RuntimeError.Integrity(e.expected, e.actual))
+        } catch (e: ArchiveException.SizeMismatch) {
+            runCatching { deleteTree(staging) }
+            part.delete()
+            pruneEmptyDownloadDir()
+            AddonResult.Failed(RuntimeError.Integrity(artifact.sha256, "size=${e.actual}"))
+        } catch (e: ArchiveException.Rejected) {
+            runCatching { deleteTree(staging) }
+            part.delete()
+            pruneEmptyDownloadDir()
+            AddonResult.Failed(
+                RuntimeError.Corrupt(
+                    e.message.ifBlank {
+                        context.sdkString(
+                            R.string.amphora_err_mono_archive,
+                            "Wine Mono archive contents do not match recipe",
+                        )
+                    },
+                ),
+            )
+        } catch (e: ArchiveException.OverLimit) {
+            runCatching { deleteTree(staging) }
+            part.delete()
+            pruneEmptyDownloadDir()
+            AddonResult.Failed(
+                RuntimeError.Corrupt(
+                    context.sdkString(
+                        R.string.amphora_err_mono_archive,
+                        "Wine Mono archive contents do not match recipe",
+                    ),
+                ),
+            )
+        } catch (e: ArchiveException.Io) {
+            runCatching { deleteTree(staging) }
+            AmphoraLog.w("wine-mono install failed", e)
+            AddonResult.Failed(RuntimeError.Io(e.reason))
         } catch (e: IOException) {
             runCatching { deleteTree(staging) }
             AmphoraLog.w("wine-mono install failed", e)
-            AddonResult.Failed(failure(e, downloading, part))
+            AddonResult.Failed(failure(e, downloading))
         } catch (e: Exception) {
             runCatching { deleteTree(staging) }
             AmphoraLog.w("wine-mono install failed unexpectedly", e)
@@ -275,22 +329,11 @@ public class MonoManager internal constructor(
         }
     }
 
-    private fun failure(e: IOException, downloading: Boolean, part: File): RuntimeError = when (e) {
+    private fun failure(e: IOException, downloading: Boolean): RuntimeError = when (e) {
         is HttpStatusException ->
             RuntimeError.Network(
                 context.sdkString(R.string.amphora_err_http_status, "Server returned HTTP ${e.status}", e.status),
             )
-        is RuntimeMismatchException, is TarFormatException -> {
-            // The checksum matched, so the archive is the pinned one; nothing a retry of it could fix.
-            part.delete()
-            pruneEmptyDownloadDir()
-            RuntimeError.Corrupt(
-                e.message ?: context.sdkString(
-                    R.string.amphora_err_mono_archive,
-                    "Wine Mono archive contents do not match recipe",
-                ),
-            )
-        }
         else ->
             if (downloading) {
                 RuntimeError.Network(e.message ?: e.javaClass.simpleName)
@@ -318,16 +361,5 @@ public class MonoManager internal constructor(
         /** Slack for the marker and the file system's own bookkeeping. */
         private const val HEADROOM = 16L shl 20
         private const val PUBLISH_NANOS = 100_000_000L
-
-        /**
-         * Maps an archive path under [root] to where it goes below the
-         * install directory: [root] itself is skipped, anything outside it
-         * is not the archive the recipe pins.
-         */
-        fun strip(root: String, path: String, type: TarEntryType): String? = when {
-            path == root && type == TarEntryType.Directory -> null
-            path.startsWith("$root/") -> path.substring(root.length + 1)
-            else -> throw RuntimeMismatchException("$path: outside $root/")
-        }
     }
 }

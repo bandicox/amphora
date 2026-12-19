@@ -1124,7 +1124,6 @@ class PrefixStoreTest {
         PrefixStore(paths, recipe, EmptyCoroutineContext, wine, freeSpace = { freeSpace })
 
     private fun recipe(id: String, runtime: String) = Recipe(
-        format = Recipe.FORMAT,
         id = id,
         runtime = RuntimeArtifact(runtime, "https://example.invalid/$runtime.tar.gz", "0".repeat(64), 1, 1, 1),
         components = setOf(Component.Wine),
@@ -1142,7 +1141,6 @@ class PrefixStoreTest {
         File(dir, "share/wine/wine.inf").apply { parentFile!!.mkdirs() }.writeText("[Version]")
         val manifest =
             RuntimeManifest(
-                format = RuntimeManifest.FORMAT,
                 name = name,
                 abi = "arm64-v8a",
                 minSdk = 30,

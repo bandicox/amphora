@@ -16,8 +16,6 @@ import build.amphora.sdk.internal.AmphoraJson
 import build.amphora.sdk.internal.AmphoraLog
 import build.amphora.sdk.internal.AmphoraPaths
 import build.amphora.sdk.internal.engine.Downloader
-import build.amphora.sdk.internal.engine.RuntimeChannelSync
-import build.amphora.sdk.internal.engine.RuntimeInstaller
 import build.amphora.sdk.internal.io.emptyTrash
 import build.amphora.sdk.internal.io.moveToTrashAndDelete
 import build.amphora.sdk.internal.session.ScreenSize
@@ -36,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 /**
@@ -52,9 +51,9 @@ public class AmphoraSdk private constructor(context: Context) {
     private val io = Dispatchers.IO
 
     private val bundledRecipe: Recipe = parseRecipe(loadRecipeText(app))
-    private val initialRecipeResolution: Pair<Recipe, Boolean> =
-        RuntimeChannelSync.resolveStartupRecipe(bundledRecipe, paths.runtimeChannel)
-    private val activeRecipe = MutableStateFlow(initialRecipeResolution.first)
+    private val runtimeSessionLock = Mutex()
+    private val startupRecovery = RuntimeManager.recoverStartup(bundledRecipe, paths)
+    private val activeRecipe = MutableStateFlow(startupRecovery.second)
 
     /** The active combination of runtime and fixes this build runs (12 §2.1). */
     public val recipe: Recipe get() = activeRecipe.value
@@ -69,15 +68,16 @@ public class AmphoraSdk private constructor(context: Context) {
             scope = scope,
             io = io,
             downloader = downloader,
-            installer = RuntimeInstaller(paths.runtimes),
             sessionBusy = { sessions.isBusy() },
+            sessionGuardLock = runtimeSessionLock,
             context = app,
             activeRecipe = activeRecipe,
-            initialSource = if (initialRecipeResolution.second) RuntimeSource.Channel else RuntimeSource.Bundled,
+            initialSource = startupRecovery.third,
             onRecipeChanged = {
                 mono.refresh()
                 prefixes.syncMono()
             },
+            store = startupRecovery.first,
         )
 
     /** The settings catalog, the user's global and per-game layers, and resolution (13 §2). */
@@ -167,6 +167,7 @@ public class AmphoraSdk private constructor(context: Context) {
                     .firstOrNull { it.spec.id == SettingsCatalog.SHADER_CLOUD }
                     ?.value ?: "download"
             },
+            runtimeSwitchLock = runtimeSessionLock,
         )
 
     /** Where the SDK keeps its data. */
@@ -224,7 +225,6 @@ public class AmphoraSdk private constructor(context: Context) {
 
         private fun parseRecipe(text: String): Recipe {
             val recipe = AmphoraJson.decodeFromString(Recipe.serializer(), text)
-            check(recipe.format == Recipe.FORMAT) { "recipe format ${recipe.format}, expected ${Recipe.FORMAT}" }
             AmphoraLog.i("recipe ${recipe.id}, runtime ${recipe.runtime.name}")
             return recipe
         }

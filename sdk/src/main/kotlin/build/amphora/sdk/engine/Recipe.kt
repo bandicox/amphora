@@ -17,7 +17,6 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 public data class Recipe(
-    val format: Int,
     val id: String,
     val runtime: RuntimeArtifact,
     /** What the runtime provides; settings that need anything else are shown as unavailable. */
@@ -37,13 +36,7 @@ public data class Recipe(
      * to guarantee a lagging remote manifest can never downgrade a newer APK.
      */
     val channelSeq: Int = 0,
-) {
-    /** Recipe format constants. */
-    public companion object {
-        /** The recipe.json schema version this SDK reads; another one is rejected. */
-        public const val FORMAT: Int = 1
-    }
-}
+)
 
 /** A runtime build published by amphora-engine. */
 @Serializable

@@ -12,10 +12,11 @@
 来源：2026-12-17 Opus 5.5 与 Codex GPT-6.3 双评审共识。位置：本仓库根 `core/`（Cargo workspace，Rust + UniFFI）。
 
 - [x] **S0 · go/no-go 门禁（2026-12-18，绑定定 UniFFI 0.33 + JNA 5.19.1，理由见 12 §3.8）**：`core/` workspace（Rust 1.100.1 锁定）+ `extract_archive`（先整包 size/sha256 校验再解压；严格 ustar，只收目录与普通文件，拒链接/pax/GNU 长名/穿越/重复项；只读 + 保留执行位；回调只在调用线程；取消与任何错误都删掉输出）；`:core` 模块（`core/android`）+ `amphora.android.rust-library` 约定插件；JVM 单测调真 Rust 并与 `TarXz` 逐项对照；Swift 6 冒烟（`core/swift/smoke.sh`）；`tools/check-16k.py` 进 CI；新 `core.yml`（fmt/clippy/test + `xcode-27` Swift 冒烟）。实测数据见 `TRACKING.md`。遗留：CI 耗时待首个 PR 实测；opt-level / 多线程 xz（runtime 包 25 个独立块）留 S1 按需调。
-- [ ] **S1 · 运行时通道与安装**：统一 target manifest（D21：单一 `format: 1` + 必填 `target` + 统一 `files`/`bytes`）+ `amphora-cache` 分 target 签名通道（含 `expiresAt`）+ Sans-I/O OTA 检查 + 内容绑定 `DownloadTicket` + 流式校验、防穿越解压与 N-1 回滚提交；接入 Android 并删除 Kotlin 侧重复的通道 / 安装器代码（预计约 1.2–1.5k 行）；`tools/amphora-mac` 从 `amphora-engine` 迁入 `core/` 接同一套。不碰玩家存档，不引数据库。
-- [ ] **S2 · 设置与 Fixes**：`SettingsCatalog` 数据化进共核 + D15 完整解析（平台可用性、来源原因、错误码、本地化 key）+ Fixes 完整快照语义（修「远端空列表退回内置列表」漂移）。
+- [x] **S1 · 运行时通道与安装（2026-12-19，三仓落地 + Fable 5.2 冷评审及复修通过）**：统一无 `format` target manifest（D21：必填 `target` + 统一 `files`/`bytes` 常规文件口径）+ `amphora-cache` `/v1/runtime/<target>/p<N>` 签名通道（含 `expiresAt`、`amphora-channel-v1` 产物域前缀、每周两次定时重签防 30 天过期、强制正 `channelSeq` 与跨 target 防误发）+ 严格 Ed25519 单信任根（消灭 Kotlin 第二份实现与重复公钥）+ Sans-I/O OTA 检查（含单调防降级与未来时钟钳位）+ 内容绑定 `DownloadTicket` + 单 FD 流式校验/防穿越解压（Android 零链接；macOS 延迟校验防链式/APFS 大小写逃逸 + canonicalize 终验）、跨进程文件锁、原子切换与前置校验 N-1 离线回滚 + 启动 `recover()`；接入 Android（删除 Kotlin 侧 4 份重复实现、补齐 `B3.1` 下载上限/206 校验/瞬时取消接线/会话互斥与跨重启 OTA 分片保留）；同期落地本仓 `macos/` `AmphoraKit` Swift 6 宿主库 + `amphora-cli` 与 11 项 E2E 测试。**边界说明**：本阶段 macOS 交付范围包含消费端（`amphora-core` + `AmphoraKit` + `amphora-cli`）与 `amphora-engine` macOS GitHub Release 发布（draft-then-publish）；macOS 入库 `recipe.json` 与自动通道发布 workflow 留待首个 macOS recipe 钉版后接入。不碰玩家存档，不引数据库。
+- [ ] **S2 · 设置与 Fixes**：`SettingsCatalog` 数据化进共核 + D15 完整解析（平台可用性、来源原因、错误码、本地化 key）+ Fixes 完整快照语义与分平台过滤（修「远端空列表退回内置列表」漂移）。
+- [ ] **T / P / E1 · 传输调度、沙箱插件运行时与 Steam 硬实验**：下载并发调度/续传记账/重试/标准解码收进 `core/`（宿主仅按 URL/Range 取字节）→ 最小 Wasm 沙箱插件运行时 + itch 移植 → Steam E1 七条判据硬实验。
 - [ ] **S3+ · 注册表、存档、启动意图**：`WineRegistry`、`GameBackup` v2（处理 Android SAF 不可 seek 流、「wineserver 已停」前置凭证）、规范化启动意图（core 只产出跨端共享的 `ResolvedLaunch`）。
-- [ ] **早期现实门槛（铺开 SwiftUI 前）**：macOS Developer ID 签名 + 公证 + Hardened Runtime 下跑 Wine/FEX；干净 Mac 上独立 OTA 升级与回退。
+- [ ] **macOS 发布前门槛（铺开 SwiftUI 前）**：`AmphoraKit` CLI 跑稳商业游戏后再开工 SwiftUI；对外分发前再开通付费 Apple 账号完成 Developer ID 签名公证（开发期保持 `amfi-allow` + 正式内层 `.app` 布局）。
 
 ---
 
@@ -31,17 +32,16 @@
 - [x] **B2.1 R2 缓存回收与并发安全**：`ci/nix/prune-r2-cache.py` 校验 `DeleteObjects` `"Errors"`、兄弟 `roots/*.json` 异常即中止（fail-closed）、先列桶再读 root 防并发反转、保护宽限期内 `.narinfo` 引用的旧共享 NAR、宽限期拉至 24h，并补 6 条单测且接入 `lint.yml`。
 - [x] **B2.2 Android 构建门禁补齐**：`wrapper` 补 `pkgs.patchelf` + `patchShebangs` + `--page-size 16384`；`runtime.sh` 增最终 ELF 零绝对路径 RPATH 门禁并将 `$STAGE` 全量内容哈希入 `$graphics` 防同名 Release 撞车；`lavapipe.sh` 补 `--page-size 16384` 与双 `.so` 16 KB/`SONAME` 校验；`pcre2` 迁至 `mkAndroidAutotools` 并彻底删除无二号用户的 `mkAndroidCmake`。
 - [x] **B2.3 CI Workflow 收口**：`lavapipe.yml` `main` 禁 `cancel-in-progress`；`macos.yml` 补全 6 个缺失 `paths:` 并在 PR 上独立跑 `.#amphora-mac` Rust 单测；`nix/macos/fex.nix` 经 `amphora_ccache_wrap` 真正接通 ccache；`build.yml` 保留直推 `amphora/main` 但去掉 `continue-on-error: true` 吞错并统一命名。
-- [ ] **B2.4 / B2.5 macOS 剩余项（已收敛为 3 件小事，待用户确认后做）**：
-  - `amphora-mac` 存档导入导出前先 `wineserver -k` / `-w` 停服（`runner.rs` / `main.rs`）。
+- [ ] **B2.4 / B2.5 macOS 剩余项（已收敛为 2 件小事；旧 `amphora-mac` 已于 `57dd4db` 删除）**：
   - `patches/macos/wine/0007-winemac-dxmt-metal-view-bridge.patch`：DXMT/Mullion 桥接 `get_win_data` 判空；并发懒初始化不得误删胜出的活画面 `old`；持 `win_data_mutex` 切主线程（`OnMainThread`）改为原子计数，消除 ABBA 死锁。
   - `patches/macos/wine/0004-darwin-inproc-sync-fsync-wtab.patch`：超时 `u64 * 100ULL` 乘法溢出 4 行修补。
   - **明确不做**：Darwin 同步层 4096 槽位重构（ABA / `waiters` 下溢 / 超额释放泄漏 / `TerminateThread` 槽泄漏）与 FEX `MadviseHandler` 真清零翻译——实验阶段未撞到、维护债大，待 Proton 12 对齐时再看。
-  - **→ 并入 core S1**：`macos/runtime.nix` 计数差 1、`runtimeName` 纳入 DXMT/Mullion/DXVK/vkd3d 哈希、确定性 `xz`（随统一 target manifest 一起收敛）。
+  - **→ 并入 core S1**：`macos/runtime.nix` 去掉 `format`、修计数差 1、统一常规文件统计口径、`runtimeName` 纳入 DXMT/Mullion/DXVK/vkd3d/stage 哈希、确定性 `ustar + xz`。
   - 未重新排期：`relocate-macho.py` 清理 `/private/tmp/` RPATH 并校验 `@rpath` 目标存在（属 engine 打包层，留原计划）。
 
 ### Batch 3 · `amphora-steam` Android SDK / App 健壮性
 B3.2、B3.3 是留在平台层的真问题，优先；B3.4 保留但优先级较低。
-- [ ] **B3.1 Runtime OTA 并发与下载校验（→ 并入 core S1，不再在 Kotlin 里修）**：`RuntimeManager.kt` 修复 `applyUpdate()` 锁判定、`install()` 锁边界、取消 `NonCancellable`、与 `checkForUpdates()` TOCTOU 及 `rollback()` 顺序；`Downloader.kt` 强制写入字节上限并校验 HTTP 206 `Content-Range`。
+- [x] **B3.1 Runtime OTA 并发与下载校验（2026-12-19 并入 core S1 已闭环）**：迁移至 `amphora-core` `RuntimeStore` + `DownloadTicket` + `lifecycleMutex` + 共享 `sessionGuardLock` + `NonCancellable` 提交/回滚 + `withImmediateCancelHook` 瞬时取消 + 跨重启 OTA `.part` 保留；`Downloader.kt` 强制写入字节上限、校验 HTTP 206 `Content-Range` 与 408/429/5xx 退避重试。
 - [ ] **B3.2 前缀恢复与游戏修复链**：`PrefixBuilder.kt` `recoverStagingFiles()` 防止冲突永久锁死前缀；`syncCloudSavesNow()` / `installRedist()` 持 `reserveSaves()`；`GameFixSync` 增加单调 `channelSeq` 防降级；`GameFixActions.resolveExeRewrite()` 修复裸文件名目录拼接。
 - [ ] **B3.3 会话生命周期与诊断脱敏**：`SessionController.end()` / `WineProcesses.sweep()` 对 `SIGSTOP` 进程先发 `SIGCONT` 防丢注册表落盘；`SessionHost.begin()` 锁前失败防卡死 `:wine`；`SessionController.kt` `finalize` 幂等防重复落盘；`DiagnosticBundleBuilder` 脱敏 `session.log`/`report.md` 并补全敏感正则。
 - [ ] **B3.4 插件宿主安全隔离与 CI 修复**：`CloudSaveFileBroker.kt` 补 `ReentrantReadWriteLock`、`rename()` 符号链接/受保护目录校验、`list()` `NOFOLLOW_LINKS`；`SandboxPath.kt` 改先真实路径解析再防穿越；补全 `PluginHost` 吊销与锁边界；`sync-upstream-fixes.yml:66` 升级 JDK 21。
@@ -50,7 +50,7 @@ B3.2、B3.3 是留在平台层的真问题，优先；B3.4 保留但优先级较
 B4.1 留在平台层，优先；B4.2 保留但优先级较低。
 - [ ] **B4.1 `depotcore` 下载器防死锁与资源隔离**：`SteamDepotDownloader.kt` 修复跨任务共享 `writeSemaphore`/`verifyExecutor`/`chunkExecutor` 在 `changed.await()` 导致的死锁，封堵终态后 zombie `verifyExecutor` 写盘/回调。
 - [ ] **B4.2 `depotcore` 云存档与会话加固**：Steam Cloud 改为流式传输防 OOM 并补 429/5xx 重试；`AmphoraInstallCoordinator.attach()` 去 TOCTOU；`SteamSessionManager` 隔离单调用中断与 `LOGON_STALL_MS`；`JavaSteamDepotSource` 修 429 风暴与 `CancellationException` 误重试；修 delta 更新多 depot 覆盖优先级；`sharedVault()` 改为真单例；`amphora-cache` 补 `Cache-Control: no-cache`、`merge-inbox.py` 禁无私钥静默降级、Worker 校验 `?sha=` 返回 `409`。
-- [ ] **B4.3 跨仓 D21 统一 `amphora-runtime.json`（→ 并入 core S1，manifest 解析只在 core 里一份）**：统一为单一 `format: 1` + 必填 `target`（`android-arm64-bionic` / `macos-arm64-darwin`）+ 统一 `files`/`bytes` 计数（同步修复 `nix/macos/runtime.nix` 计数字段差 1，更新 `RuntimeInstaller.kt` 与 `amphora-mac/manifest.rs`）。
+- [x] **B4.3 跨仓 D21 统一 `amphora-runtime.json`（2026-12-19 并入 core S1 已闭环）**：三仓同步去掉冗余 `format` 字段 + 必填 `target`（`android-arm64-bionic` / `macos-arm64-darwin`）+ 统一常规文件 `files`/`bytes` 计数（同步修复 `nix/macos/runtime.nix` 计数字段差 1、stage/gfx 哈希与确定性 `ustar + xz`；Android 与 macOS `AmphoraKit` 共用 `amphora-core`）。
 
 ---
 
@@ -101,10 +101,11 @@ B4.1 留在平台层，优先；B4.2 保留但优先级较低。
 
 ---
 
-## 四、明确延后（Phase 2–3 / 上游门控，现阶段不投入）
+## 四、明确延后 / 暂不做（现阶段不投入）
 
-- macOS 原生 SwiftUI App、Apple Developer ID + `cross-architecture-support` 官方申请（待 macOS CLI 跑稳商业游戏）。正式 Cargo `amphora-core` 抽离**已启动**，见 D20 与第〇节切片计划。
-- Linux GTK4/Libadwaita App、`amphorad`、桌面端 UDS 插件协议、跨平台 HUD Vulkan Layer、`UserSnapshot` Merkle 同步（Phase 2–3）。
+- **Google Play 上架**：不上 Play（直接分发，保持 runtime 独立 OTA 更新自由）。
+- **Linux 桌面产品与独立 Linux 宿主库**：暂不做（复杂度与市场暂不划算；`core/` 纯 Rust 单测仍跑 Linux CI）。
+- **macOS 原生 SwiftUI App 与付费 Apple 账号正式签名公证**：等 `AmphoraKit` CLI 跑稳商业游戏后再起 SwiftUI；已确认 `com.apple.developer.cross-architecture-support` 为付费账号后台自助勾选，对外发布前再开通（开发期沿用 `amfi-allow` + 正式内层 `.app` 布局）。
 - Android + macOS Wine 统一收敛到 Valve Proton 12（待 ~2027-04 上游发布）。
 - 实体 Mac mini 自托管 GPU 冒烟机（暂由 M4 Pro 手测 + `xcode-27` CI 承担）。
 - 跨进程 `MediaCodec` 硬解桥接、PanVK Tier 2 放开、闭源 Mali 驱动继续微调（按真实瓶颈或上游修复触发）。
