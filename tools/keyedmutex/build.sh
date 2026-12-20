@@ -1,28 +1,21 @@
 #!/usr/bin/env bash
-# Builds keyedmutex64.exe into out/ using llvm-mingw (PATH or amphora-engine's
-# sdk/toolchain.bst) or local x86_64-w64-mingw32-gcc.
+# Builds keyedmutex64.exe into out/ via llvm-mingw (or $CC / local mingw-w64 GCC).
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p out
 
-LIBS="-ld3d11 -ldxgi -ldxguid -luuid"
+# shellcheck source=../mingw-env.sh
+source ../mingw-env.sh
+
+LIBS=(-ld3d11 -ldxgi -ldxguid -luuid)
 
 if [ -n "${CC:-}" ]; then
-  # shellcheck disable=SC2086
-  "$CC" -O2 -Wall -Werror -o out/keyedmutex64.exe keyedmutex.c $LIBS
-elif command -v x86_64-w64-mingw32-clang >/dev/null 2>&1; then
-  # shellcheck disable=SC2086
-  x86_64-w64-mingw32-clang -O2 -Wall -Werror -o out/keyedmutex64.exe keyedmutex.c $LIBS
+  "$CC" -O2 -Wall -Werror -o out/keyedmutex64.exe keyedmutex.c "${LIBS[@]}"
+elif ensure_llvm_mingw 2>/dev/null; then
+  x86_64-w64-mingw32-clang -O2 -Wall -Werror -o out/keyedmutex64.exe keyedmutex.c "${LIBS[@]}"
 elif command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
-  # shellcheck disable=SC2086
-  x86_64-w64-mingw32-gcc -O2 -Wall -Werror -o out/keyedmutex64.exe keyedmutex.c $LIBS
+  x86_64-w64-mingw32-gcc -O2 -Wall -Werror -o out/keyedmutex64.exe keyedmutex.c "${LIBS[@]}"
 else
-  engine="${AMPHORA_ENGINE:-$(cd ../../../amphora-engine && pwd -P)}"
-  src="$PWD"
-  ( cd "$engine" && ./bst shell --mount "$src" /w sdk/toolchain.bst -- sh -eu -c "
-    export PATH=/opt/llvm-mingw/bin:\$PATH
-    cd /w
-    x86_64-w64-mingw32-clang -O2 -Wall -Werror -o out/keyedmutex64.exe keyedmutex.c $LIBS
-  " )
+  ensure_llvm_mingw
 fi
 ls -l out/keyedmutex64.exe

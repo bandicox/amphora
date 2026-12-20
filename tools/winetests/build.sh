@@ -66,15 +66,9 @@ EOF
   done
 }
 
-if command -v x86_64-w64-mingw32-clang >/dev/null 2>&1; then
-  build_inside "$WINE_SRC" "$PWD/out"
-else
-  engine="${AMPHORA_ENGINE:-$(cd ../../../amphora-engine && pwd -P)}"
-  src="$PWD"
-  ( cd "$engine" && ./bst shell --mount "$src" /w --mount "$WINE_SRC" /wine sdk/toolchain.bst -- bash -eu -c '
-    export PATH=/opt/llvm-mingw/bin:$PATH
-    WINE_SRC=/wine bash /w/build.sh
-  ' )
-fi
+# shellcheck source=../mingw-env.sh
+source ../mingw-env.sh
+ensure_llvm_mingw
+build_inside "$WINE_SRC" "$PWD/out"
 
 ls -lh out/*.exe

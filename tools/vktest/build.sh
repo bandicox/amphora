@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Builds vktest for the three architectures Wine runs here, into out/.
-#   VULKAN_HEADERS  a Vulkan-Headers include directory (default: Homebrew's)
-#   MINGW_IMAGE     a Docker image with llvm-mingw on PATH or in /opt/llvm-mingw
-#                   (default: the Wine branch's build image, amphora-wine-build:1)
+# Builds vktest for the three architectures Wine runs here, into out/ via llvm-mingw.
+#   VULKAN_HEADERS  a Vulkan-Headers include directory (default: Homebrew's or /usr/include)
 # shaders.h is checked in; regenerate it after editing the shaders with
 #   ./build.sh shaders     (needs glslangValidator)
 set -euo pipefail
@@ -21,16 +19,33 @@ if [ "${1:-}" = shaders ]; then
   exit 0
 fi
 
-headers="${VULKAN_HEADERS:-$(cd "$(brew --prefix vulkan-headers)/include" && pwd -P)}"
+# shellcheck source=../mingw-env.sh
+source ../mingw-env.sh
+ensure_llvm_mingw
+
+if [ -n "${VULKAN_HEADERS:-}" ]; then
+  headers="$VULKAN_HEADERS"
+elif command -v brew >/dev/null 2>&1 && [ -f "$(brew --prefix vulkan-headers 2>/dev/null)/include/vulkan/vulkan.h" ]; then
+  headers="$(cd "$(brew --prefix vulkan-headers)/include" && pwd -P)"
+elif [ -f /usr/include/vulkan/vulkan.h ]; then
+  headers="/usr/include"
+else
+  echo "error: vulkan/vulkan.h not found; set VULKAN_HEADERS or install vulkan-headers." >&2
+  exit 1
+fi
 test -f "$headers/vulkan/vulkan.h" || { echo "no vulkan/vulkan.h under $headers" >&2; exit 1; }
-image="${MINGW_IMAGE:-amphora-wine-build:1}"
+
+# Isolate vulkan headers so host /usr/include stdint.h never shadows mingw headers.
+vk_inc="$(mktemp -d)"
+trap 'rm -rf "$vk_inc"' EXIT
+ln -s "$headers/vulkan" "$vk_inc/vulkan"
+[ -d "$headers/vk_video" ] && ln -s "$headers/vk_video" "$vk_inc/vk_video" || true
+
 mkdir -p out
-docker run --rm --platform linux/amd64 -v "$PWD:/w" -v "$headers:/vk:ro" -w /w "$image" sh -e -c '
-  PATH="/opt/llvm-mingw/bin:$PATH"
-  for pair in aarch64:vktest-arm64 x86_64:vktest64 i686:vktest32; do
-    "${pair%%:*}-w64-mingw32-clang" -O2 -Wall -I/vk -o "out/${pair##*:}.exe" vktest.c -luser32
-  done
-  for pair in x86_64:presentwait64 i686:presentwait32; do
-    "${pair%%:*}-w64-mingw32-clang" -O2 -Wall -I/vk -o "out/${pair##*:}.exe" presentwait.c -luser32
-  done'
+for pair in aarch64:vktest-arm64 x86_64:vktest64 i686:vktest32; do
+  "${pair%%:*}-w64-mingw32-clang" -O2 -Wall -I"$vk_inc" -o "out/${pair##*:}.exe" vktest.c -luser32
+done
+for pair in x86_64:presentwait64 i686:presentwait32; do
+  "${pair%%:*}-w64-mingw32-clang" -O2 -Wall -Werror -I"$vk_inc" -o "out/${pair##*:}.exe" presentwait.c -luser32
+done
 ls -l out

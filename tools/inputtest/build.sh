@@ -1,26 +1,13 @@
 #!/usr/bin/env bash
-# Builds inputtest for 64-bit (x86_64) and 32-bit (i386) into out/.
-# Runs inside amphora-engine's sdk/toolchain.bst sandbox on x86_64 Linux (which
-# provides /opt/llvm-mingw/bin), or directly when llvm-mingw is on PATH.
+# Builds inputtest for 64-bit (x86_64) and 32-bit (i386) into out/ via llvm-mingw.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p out
 
-compile() {
-  x86_64-w64-mingw32-clang -O2 -Wall -o out/inputtest64.exe inputtest.c -luser32 -ldinput8 -ldxguid -lole32
-  i686-w64-mingw32-clang   -O2 -Wall -o out/inputtest32.exe inputtest.c -luser32 -ldinput8 -ldxguid -lole32
-}
+# shellcheck source=../mingw-env.sh
+source ../mingw-env.sh
+ensure_llvm_mingw
 
-if command -v x86_64-w64-mingw32-clang >/dev/null 2>&1; then
-  compile
-else
-  engine="${AMPHORA_ENGINE:-$(cd ../../../amphora-engine && pwd -P)}"
-  src="$PWD"
-  ( cd "$engine" && ./bst shell --mount "$src" /w sdk/toolchain.bst -- sh -eu -c '
-    export PATH=/opt/llvm-mingw/bin:$PATH
-    cd /w
-    x86_64-w64-mingw32-clang -O2 -Wall -o out/inputtest64.exe inputtest.c -luser32 -ldinput8 -ldxguid -lole32
-    i686-w64-mingw32-clang   -O2 -Wall -o out/inputtest32.exe inputtest.c -luser32 -ldinput8 -ldxguid -lole32
-  ' )
-fi
+x86_64-w64-mingw32-clang -O2 -Wall -o out/inputtest64.exe inputtest.c -luser32 -ldinput8 -ldxguid -lole32
+i686-w64-mingw32-clang   -O2 -Wall -o out/inputtest32.exe inputtest.c -luser32 -ldinput8 -ldxguid -lole32
 ls -l out

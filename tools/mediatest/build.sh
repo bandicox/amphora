@@ -6,25 +6,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p out
 
-compile() {
-  x86_64-w64-mingw32-clang -O2 -Wall -Werror -o out/mediatest64.exe mediatest.c \
-    -lole32 -lmfplat -lmfreadwrite -lmfuuid -luuid -lm
-  i686-w64-mingw32-clang   -O2 -Wall -Werror -o out/mediatest32.exe mediatest.c \
-    -lole32 -lmfplat -lmfreadwrite -lmfuuid -luuid -lm
-}
+# shellcheck source=../mingw-env.sh
+source ../mingw-env.sh
+ensure_llvm_mingw
 
-if command -v x86_64-w64-mingw32-clang >/dev/null 2>&1; then
-  compile
-else
-  engine="${AMPHORA_ENGINE:-$(cd ../../../amphora-engine && pwd -P)}"
-  src="$PWD"
-  ( cd "$engine" && ./bst shell --mount "$src" /w sdk/toolchain.bst -- sh -eu -c '
-    export PATH=/opt/llvm-mingw/bin:$PATH
-    cd /w
-    x86_64-w64-mingw32-clang -O2 -Wall -Werror -o out/mediatest64.exe mediatest.c -lole32 -lmfplat -lmfreadwrite -lmfuuid -luuid -lm
-    i686-w64-mingw32-clang   -O2 -Wall -Werror -o out/mediatest32.exe mediatest.c -lole32 -lmfplat -lmfreadwrite -lmfuuid -luuid -lm
-  ' )
-fi
+x86_64-w64-mingw32-clang -O2 -Wall -Werror -o out/mediatest64.exe mediatest.c \
+  -lole32 -lmfplat -lmfreadwrite -lmfuuid -luuid -lm
+i686-w64-mingw32-clang -O2 -Wall -Werror -o out/mediatest32.exe mediatest.c \
+  -lole32 -lmfplat -lmfreadwrite -lmfuuid -luuid -lm
 
 if command -v ffmpeg >/dev/null 2>&1; then
   ffmpeg -y -hide_banner -loglevel error \
