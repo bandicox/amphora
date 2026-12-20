@@ -1,30 +1,39 @@
 package build.amphora.plugins
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,6 +52,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -60,6 +70,7 @@ import build.amphora.library.rememberStageArtwork
 import build.amphora.library.rememberStageScroll
 import build.amphora.plugin.host.DiscoveredPlugin
 import build.amphora.plugin.host.TrustStatus
+import build.amphora.plugin.host.WasmPluginBundleInfo
 import build.amphora.sdk.engine.RuntimeState
 import build.amphora.sdk.library.Game
 import build.amphora.sdk.session.LaunchTarget
@@ -75,6 +86,7 @@ import build.amphora.ui.components.AmphoraMenu
 import build.amphora.ui.components.AmphoraMenuItem
 import build.amphora.ui.components.ButtonKind
 import build.amphora.ui.components.ButtonSize
+import build.amphora.ui.components.Callout
 import build.amphora.ui.components.CodeWell
 import build.amphora.ui.components.EmptyState
 import build.amphora.ui.components.Hairline
@@ -106,11 +118,18 @@ private val HUB_STAGE = 220.dp
 @Composable
 fun PluginsScreen(onBack: (() -> Unit)?, onOpenCatalog: (String) -> Unit, onOpenGame: (String) -> Unit) {
     val graph = LocalAppGraph.current
+    val context = LocalContext.current
     val model = viewModel { PluginsViewModel(graph) }
     val ui by model.ui.collectAsStateWithLifecycle()
+    val pendingBundle by model.pendingBundle.collectAsStateWithLifecycle()
     var trusting by rememberSaveable { mutableStateOf<String?>(null) }
     var disabling by rememberSaveable { mutableStateOf<String?>(null) }
     var inspecting by rememberSaveable { mutableStateOf<String?>(null) }
+    val pickBundle =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) model.inspectBundleUri(context.contentResolver, uri)
+        }
+    val openBundlePicker = { pickBundle.launch(arrayOf("*/*")) }
     LifecycleResumeEffect(model) {
         model.refresh()
         onPauseOrDispose {}
@@ -168,6 +187,13 @@ fun PluginsScreen(onBack: (() -> Unit)?, onOpenCatalog: (String) -> Unit, onOpen
             onBack = onBack,
             state = listState,
             actions = {
+                AmphoraButton(
+                    stringResource(R.string.plugins_btn_install_bundle),
+                    onClick = openBundlePicker,
+                    kind = ButtonKind.Secondary,
+                    size = ButtonSize.Compact,
+                    icon = Icons.Outlined.Add,
+                )
                 IconAction(
                     Icons.Outlined.Refresh,
                     stringResource(R.string.btn_refresh),
@@ -244,6 +270,14 @@ fun PluginsScreen(onBack: (() -> Unit)?, onOpenCatalog: (String) -> Unit, onOpen
                                 Icons.Outlined.Extension,
                                 stringResource(R.string.plugins_empty_title),
                                 detail = stringResource(R.string.plugins_empty_detail),
+                                action = {
+                                    AmphoraButton(
+                                        stringResource(R.string.plugins_btn_install_bundle),
+                                        onClick = openBundlePicker,
+                                        kind = ButtonKind.Primary,
+                                        icon = Icons.Outlined.Add,
+                                    )
+                                },
                             )
                         }
                     }
@@ -320,6 +354,15 @@ fun PluginsScreen(onBack: (() -> Unit)?, onOpenCatalog: (String) -> Unit, onOpen
         }
     }
 
+    pendingBundle?.let { bundle ->
+        val existing = ui.plugins.firstOrNull { it.isWasm && it.pluginId == bundle.info.pluginId }
+        WasmBundleInstallDialog(
+            info = bundle.info,
+            existingPlugin = existing,
+            onConfirm = model::confirmInstallBundle,
+            onDismiss = model::dismissPendingBundle,
+        )
+    }
     ui.plugins.firstOrNull { it.key == trusting }?.let { plugin ->
         TrustDialog(plugin, onConfirm = { model.enable(plugin, it) }, onDismiss = { trusting = null })
     }
@@ -473,20 +516,24 @@ private fun StoreTile(
                 maxLines = 1,
             )
             Text(
-                plugin.packageName,
+                if (plugin.isWasm) {
+                    listOfNotNull(plugin.version?.let { "v$it" }, plugin.pluginId).joinToString(" · ")
+                } else {
+                    plugin.packageName
+                },
                 style = Amphora.type.monoSmall,
                 color = colors.textFaint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        StoreTileMenu(onDetails, onDisable)
+        StoreTileMenu(isWasm = plugin.isWasm, onDetails = onDetails, onDisable = onDisable)
         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = colors.textMuted)
     }
 }
 
 @Composable
-private fun StoreTileMenu(onDetails: () -> Unit, onDisable: () -> Unit) {
+private fun StoreTileMenu(isWasm: Boolean, onDetails: () -> Unit, onDisable: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconAction(Icons.Outlined.MoreHoriz, stringResource(R.string.plugins_store_more), { open = true })
@@ -500,12 +547,12 @@ private fun StoreTileMenu(onDetails: () -> Unit, onDisable: () -> Unit) {
                 icon = Icons.Outlined.VerifiedUser,
             )
             AmphoraMenuItem(
-                stringResource(R.string.btn_disable),
+                stringResource(if (isWasm) R.string.btn_remove else R.string.btn_disable),
                 {
                     open = false
                     onDisable()
                 },
-                icon = Icons.Outlined.Block,
+                icon = if (isWasm) Icons.Outlined.DeleteOutline else Icons.Outlined.Block,
                 danger = true,
             )
         }
@@ -523,10 +570,116 @@ private fun PluginDetailsDialog(plugin: DiscoveredPlugin, onDismiss: () -> Unit)
         actions = { AmphoraButton(stringResource(R.string.btn_done), onDismiss, kind = ButtonKind.Secondary) },
     ) {
         val keyWidth = 88.dp
-        KeyValueRow(stringResource(R.string.kv_package), plugin.packageName, labelWidth = keyWidth)
+        if (!plugin.isWasm) {
+            KeyValueRow(stringResource(R.string.kv_package), plugin.packageName, labelWidth = keyWidth)
+        }
         KeyValueRow(stringResource(R.string.kv_plugin_id), plugin.pluginId.ifEmpty { "—" }, labelWidth = keyWidth)
+        plugin.version?.let { ver ->
+            KeyValueRow(stringResource(R.string.kv_version), ver, labelWidth = keyWidth)
+        }
+        if (plugin.allowedDomains.isNotEmpty()) {
+            KeyValueRow(
+                stringResource(R.string.kv_domains),
+                plugin.allowedDomains.joinToString(", "),
+                labelWidth = keyWidth,
+            )
+        }
+        val keyLabel = if (plugin.isWasm) "Ed25519" else "SHA-256"
         plugin.certSha256.forEach { cert ->
-            KeyValueRow("SHA-256", certFingerprintLines(cert, 16).joinToString("\n"), labelWidth = keyWidth)
+            KeyValueRow(keyLabel, certFingerprintLines(cert, 16).joinToString("\n"), labelWidth = keyWidth)
+        }
+    }
+}
+
+/** Displays a verified `.apkg` bundle's publisher key, network domains, and secret permissions before install. */
+@Composable
+private fun WasmBundleInstallDialog(
+    info: WasmPluginBundleInfo,
+    existingPlugin: DiscoveredPlugin?,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Amphora.colors
+    val existingKey = existingPlugin?.pinnedCertSha256
+    val keyMismatch =
+        existingKey != null && !existingKey.equals(info.publisherPublicKeyHex, ignoreCase = true)
+    val secretSet = remember(info.secretDomains) { info.secretDomains.map { it.lowercase() }.toSet() }
+    val allDomains =
+        remember(info.allowedDomains, info.secretDomains) {
+            val seen = LinkedHashSet<String>()
+            val out = ArrayList<String>()
+            for (d in info.allowedDomains) {
+                if (seen.add(d.lowercase())) out += d
+            }
+            for (d in info.secretDomains) {
+                if (seen.add(d.lowercase())) out += d
+            }
+            out
+        }
+    AmphoraDialog(
+        title = stringResource(R.string.plugins_bundle_title, info.displayName),
+        onDismiss = onDismiss,
+        icon = Icons.Outlined.VerifiedUser,
+        maxWidth = 560.dp,
+        actions = {
+            AmphoraButton(stringResource(R.string.btn_cancel), onDismiss, kind = ButtonKind.Ghost)
+            AmphoraButton(
+                stringResource(R.string.btn_trust_install),
+                onClick = onConfirm,
+                enabled = !keyMismatch,
+                kind = if (info.allowSecretRead || keyMismatch) ButtonKind.Danger else ButtonKind.Primary,
+            )
+        },
+    ) {
+        Column(
+            Modifier
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Text(
+                stringResource(R.string.plugins_bundle_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textMuted,
+            )
+            Spacer(Modifier.height(10.dp))
+            KeyValueRow(stringResource(R.string.kv_plugin_id), info.pluginId)
+            KeyValueRow(stringResource(R.string.kv_version), info.version)
+            info.homepage?.let { KeyValueRow(stringResource(R.string.kv_homepage), it) }
+            if (keyMismatch) {
+                Spacer(Modifier.height(10.dp))
+                Callout(
+                    title = stringResource(R.string.plugins_bundle_key_mismatch_title),
+                    detail = stringResource(R.string.plugins_bundle_key_mismatch_detail),
+                    tone = Tone.Danger,
+                    icon = Icons.Outlined.WarningAmber,
+                )
+            }
+            if (info.allowSecretRead) {
+                Spacer(Modifier.height(10.dp))
+                Callout(
+                    title = stringResource(R.string.plugins_bundle_secret_read_title),
+                    detail = stringResource(R.string.plugins_bundle_secret_read_detail),
+                    tone = Tone.Warn,
+                    icon = Icons.Outlined.WarningAmber,
+                )
+            }
+            if (allDomains.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                SectionLabel(stringResource(R.string.plugins_bundle_domains))
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    allDomains.forEach { domain ->
+                        Tag(domain, tone = if (domain.lowercase() in secretSet) Tone.Warn else Tone.Neutral)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            SectionLabel(stringResource(R.string.plugins_bundle_key))
+            Spacer(Modifier.height(6.dp))
+            CodeWell(certFingerprintLines(info.publisherPublicKeyHex), colorize = false)
         }
     }
 }
@@ -621,7 +774,10 @@ private fun DisableDialog(
         onConfirm(remove)
     }
     AmphoraDialog(
-        title = stringResource(R.string.plugins_disable_title, plugin.displayName.ifBlank { plugin.packageName }),
+        title = stringResource(
+            if (plugin.isWasm) R.string.plugins_remove_title else R.string.plugins_disable_title,
+            plugin.displayName.ifBlank { plugin.packageName },
+        ),
         onDismiss = onDismiss,
         actions = {
             AmphoraButton(stringResource(R.string.btn_cancel), onDismiss, kind = ButtonKind.Ghost)
@@ -629,13 +785,17 @@ private fun DisableDialog(
                 AmphoraButton(stringResource(R.string.btn_keep_games), { decide(false) }, kind = ButtonKind.Secondary)
                 AmphoraButton(stringResource(R.string.btn_delete_games), { decide(true) }, kind = ButtonKind.Danger)
             } else {
-                AmphoraButton(stringResource(R.string.btn_disable), { decide(false) }, kind = ButtonKind.Danger)
+                AmphoraButton(
+                    stringResource(if (plugin.isWasm) R.string.btn_remove else R.string.btn_disable),
+                    { decide(false) },
+                    kind = ButtonKind.Danger,
+                )
             }
         },
     ) {
         Column {
             Text(
-                stringResource(R.string.plugins_disable_body),
+                stringResource(if (plugin.isWasm) R.string.plugins_remove_body else R.string.plugins_disable_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = Amphora.colors.textMuted,
             )

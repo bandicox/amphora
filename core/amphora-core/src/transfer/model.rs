@@ -227,6 +227,7 @@ pub enum ArchiveFormat {
     TarXz,
     TarGz,
     TarZst,
+    SevenZ,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

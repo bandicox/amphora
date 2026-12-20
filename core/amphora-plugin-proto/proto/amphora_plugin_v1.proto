@@ -89,6 +89,7 @@ enum ArchiveFormatKind {
   ARCHIVE_FORMAT_TAR_XZ = 3;
   ARCHIVE_FORMAT_TAR_GZ = 4;
   ARCHIVE_FORMAT_TAR_ZST = 5;
+  ARCHIVE_FORMAT_SEVEN_Z = 6;
 }
 
 enum ErrorCode {
@@ -232,6 +233,22 @@ message SecretValueEvent {
   string value = 4;
 }
 
+message PrepareLaunchEvent {
+  string op_id = 1;
+  string source_game_id = 2;
+  string variant_id = 3;
+  string build_token = 4;
+  string exe_rel_path = 5;
+  string working_dir_rel = 6;
+  string game_dos_dir = 7;
+  string runtime_dos_dir = 8;
+  string locale = 9;
+  // Detected PE machine width of exe_rel_path (0=unknown, 32=x86, 64=x64/arm64ec).
+  uint32 exe_pe_arch = 10;
+  // Regular files currently present inside this plugin's persistent runtime_dir.
+  repeated InstalledFile runtime_files = 11;
+}
+
 message PluginEvent {
   oneof payload {
     InitEvent init = 1;
@@ -254,6 +271,7 @@ message PluginEvent {
     WsClosedEvent ws_closed = 18;
     TimerFiredEvent timer_fired = 19;
     SecretValueEvent secret_value = 20;
+    PrepareLaunchEvent prepare_launch = 21;
   }
   // Host wall-clock timestamp in epoch milliseconds for deterministic replay (P-6).
   uint64 now_epoch_ms = 100;
@@ -339,6 +357,14 @@ message RunArchiveJobEffect {
   ArchiveFormatKind format = 7;
   uint32 strip_components = 8;
   string target_filename = 9;
+  // When true, extract into this plugin's persistent runtime_dir (allowed during PrepareLaunch).
+  bool target_runtime_dir = 10;
+  // Optional sanitized relative subdirectory inside target dir (e.g. runtime helper pack dir).
+  string target_subdir = 11;
+  // Optional archive path prefix to strip; entries outside this prefix are skipped.
+  string extract_prefix = 12;
+  // Optional allowlist of relative paths (after extract_prefix strip) to extract.
+  repeated string extract_allowlist = 13;
 }
 
 message UpdateTransferSourceEffect {
@@ -451,6 +477,36 @@ message OpFailedEffect {
   bool retryable = 5;
 }
 
+enum LaunchPathBase {
+  LAUNCH_PATH_BASE_GAME = 0;
+  LAUNCH_PATH_BASE_RUNTIME = 1;
+}
+
+message RuntimeFileWrite {
+  string rel_path = 1;
+  bytes content = 2;
+}
+
+message LaunchEnvVar {
+  string name = 1;
+  string value = 2;
+  bool redacted = 3;
+}
+
+message PrepareLaunchResultEffect {
+  string op_id = 1;
+  bool use_override = 2;
+  LaunchPathBase executable_base = 3;
+  string executable_rel_path = 4;
+  LaunchPathBase working_dir_base = 5;
+  string working_dir_rel_path = 6;
+  repeated string args = 7;
+  repeated LaunchEnvVar env = 8;
+  // Small declarative config files written atomically inside this plugin's runtime_dir.
+  repeated RuntimeFileWrite runtime_writes = 9;
+  repeated string runtime_deletes = 10;
+}
+
 message PluginEffect {
   oneof payload {
     SetPluginStatusEffect set_plugin_status = 1;
@@ -475,6 +531,7 @@ message PluginEffect {
     SecretPutEffect secret_put = 20;
     SecretGetEffect secret_get = 21;
     RunTransferJobEffect run_transfer_job = 22;
+    PrepareLaunchResultEffect prepare_launch_result = 23;
   }
 }
 

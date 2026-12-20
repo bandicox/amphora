@@ -34,6 +34,12 @@ const REPORT_EVERY: u64 = 1 << 20;
 const MAX_ZSTD_ARCHIVE_WINDOW: u64 = 128 * 1024 * 1024;
 static ARCHIVE_STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Default)]
+pub(crate) struct ArchiveExtractFilter {
+    pub extract_prefix: Option<String>,
+    pub extract_allowlist: Vec<String>,
+}
+
 /// Runs a complete `ArchiveJob`: pre-flight disk check → resumable download →
 /// single-FD digest verification → safe extraction into staging → atomic commit.
 #[uniffi::export]
@@ -49,6 +55,16 @@ pub fn run_archive_job(
 
 pub(crate) fn run_archive_job_internal(
     spec: &ArchiveJobSpec,
+    fetcher: &dyn ByteFetcher,
+    observer: &Arc<dyn TransferObserver>,
+    cancel: &Arc<CancelToken>,
+) -> Result<TransferSummary, TransferError> {
+    run_archive_job_with_filter(spec, &ArchiveExtractFilter::default(), fetcher, observer, cancel)
+}
+
+pub(crate) fn run_archive_job_with_filter(
+    spec: &ArchiveJobSpec,
+    filter: &ArchiveExtractFilter,
     fetcher: &dyn ByteFetcher,
     observer: &Arc<dyn TransferObserver>,
     cancel: &Arc<CancelToken>,
@@ -204,7 +220,12 @@ pub(crate) fn run_archive_job_internal(
             unpack_tar_stream(reader, &staging, limits, tar_opts, cancel, &mut emit_tar_progress, || Ok(()))
                 .map_err(TransferError::from)
         }
-        ArchiveFormat::Zip => extract_zip_safe(archive_file, &staging, limits, spec.strip_components, observer, cancel),
+        ArchiveFormat::Zip => {
+            extract_zip_safe(archive_file, &staging, limits, spec.strip_components, filter, observer, cancel)
+        }
+        ArchiveFormat::SevenZ => {
+            extract_7z_safe(archive_file, &staging, limits, spec.strip_components, filter, observer, cancel)
+        }
         ArchiveFormat::SingleFile => unreachable!(),
     };
 
@@ -235,14 +256,84 @@ pub(crate) fn run_archive_job_internal(
     Ok(TransferSummary { files: summary.files, bytes: summary.bytes, pieces_reused: 0, pieces_downloaded: 1 })
 }
 
+fn build_allowlist_set(filter: &ArchiveExtractFilter) -> Result<(Option<String>, HashSet<String>), TransferError> {
+    let norm_prefix = match &filter.extract_prefix {
+        Some(raw) if !raw.trim().is_empty() => {
+            let trimmed = raw.trim().replace('\\', "/");
+            let clean = normalize_rel_path(trimmed.trim_matches('/').as_bytes(), true)?;
+            if clean.is_empty() { None } else { Some(format!("{clean}/")) }
+        }
+        _ => None,
+    };
+    let mut allow_ci = HashSet::with_capacity(filter.extract_allowlist.len());
+    for raw in &filter.extract_allowlist {
+        let trimmed = raw.trim().replace('\\', "/");
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clean = normalize_rel_path(trimmed.as_bytes(), false)?;
+        allow_ci.insert(clean.to_ascii_lowercase());
+    }
+    Ok((norm_prefix, allow_ci))
+}
+
+fn filter_archive_entry_path(
+    normalized: &str,
+    is_dir: bool,
+    strip_components: u32,
+    norm_prefix: Option<&str>,
+    allow_ci: &HashSet<String>,
+) -> Result<Option<String>, TransferError> {
+    let after_prefix = if let Some(prefix) = norm_prefix {
+        if is_dir && normalized.eq_ignore_ascii_case(prefix.trim_end_matches('/')) {
+            return Ok(None);
+        }
+        if normalized.len() <= prefix.len() || !normalized[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            return Ok(None);
+        }
+        normalized[prefix.len()..].to_owned()
+    } else {
+        normalized.to_owned()
+    };
+
+    let path = if strip_components > 0 {
+        let parts: Vec<&str> = after_prefix.split('/').collect();
+        let strip = strip_components as usize;
+        if parts.len() <= strip {
+            if is_dir {
+                return Ok(None);
+            }
+            return Err(TransferError::ArchiveRejected {
+                entry: after_prefix,
+                reason: format!("path has fewer than {strip_components} components to strip"),
+            });
+        }
+        parts[strip..].join("/")
+    } else {
+        after_prefix
+    };
+
+    if !allow_ci.is_empty() {
+        if is_dir {
+            return Ok(None);
+        }
+        if !allow_ci.contains(&path.to_ascii_lowercase()) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(path))
+}
+
 fn extract_zip_safe(
     file: File,
     dest: &Path,
     limits: ExtractLimits,
     strip_components: u32,
+    filter: &ArchiveExtractFilter,
     observer: &Arc<dyn TransferObserver>,
     cancel: &CancelToken,
 ) -> Result<crate::archive::ExtractSummary, TransferError> {
+    let (norm_prefix, allow_ci) = build_allowlist_set(filter)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| TransferError::ArchiveRejected {
         entry: "archive".to_owned(),
         reason: format!("invalid zip: {e}"),
@@ -278,21 +369,10 @@ fn extract_zip_safe(
         }
         let is_dir = entry.is_dir();
         let normalized = normalize_rel_path(raw_name_owned.as_bytes(), is_dir)?;
-        let path = if strip_components > 0 {
-            let parts: Vec<&str> = normalized.split('/').collect();
-            let strip = strip_components as usize;
-            if parts.len() <= strip {
-                if is_dir {
-                    continue;
-                }
-                return Err(TransferError::ArchiveRejected {
-                    entry: normalized,
-                    reason: format!("path has fewer than {strip_components} components to strip"),
-                });
-            }
-            parts[strip..].join("/")
-        } else {
-            normalized
+        let Some(path) =
+            filter_archive_entry_path(&normalized, is_dir, strip_components, norm_prefix.as_deref(), &allow_ci)?
+        else {
+            continue;
         };
 
         let path_ci = path.to_ascii_lowercase();
@@ -387,6 +467,260 @@ fn extract_zip_safe(
         }
     }
 
+    Ok(crate::archive::ExtractSummary { files, bytes })
+}
+
+const SEVEN_Z_MAX_DICT_MEMORY_KB: usize = 256 * 1024; // 256 MiB ceiling against 7z dict OOM bombs
+
+struct CancellableFile<'a> {
+    inner: File,
+    cancel: &'a CancelToken,
+}
+
+impl Read for CancellableFile<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for CancellableFile<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if self.cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        self.inner.seek(pos)
+    }
+}
+
+fn extract_7z_safe(
+    file: File,
+    dest: &Path,
+    limits: ExtractLimits,
+    strip_components: u32,
+    filter: &ArchiveExtractFilter,
+    observer: &Arc<dyn TransferObserver>,
+    cancel: &CancelToken,
+) -> Result<crate::archive::ExtractSummary, TransferError> {
+    let (norm_prefix, allow_ci) = build_allowlist_set(filter)?;
+    let cancel_file = CancellableFile { inner: file, cancel };
+    let mut reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(
+        cancel_file,
+        sevenz_rust2::Password::empty(),
+        SEVEN_Z_MAX_DICT_MEMORY_KB,
+    )
+    .map_err(|e| {
+        if cancel.is_cancelled() {
+            TransferError::Cancelled
+        } else {
+            TransferError::ArchiveRejected { entry: "archive".to_owned(), reason: format!("invalid 7z: {e}") }
+        }
+    })?;
+
+    let max_archive_entries = limits.max_files.saturating_mul(4).max(1_024);
+    let total_entries = reader.archive().files.len() as u64;
+    if total_entries > max_archive_entries {
+        return Err(TransferError::OverLimit {
+            reason: format!("7z archive contains {total_entries} entries, exceeding ceiling {max_archive_entries}"),
+        });
+    }
+    let max_total_unpack_bytes = limits.max_bytes.saturating_mul(4).max(1024 * 1024 * 1024);
+    let declared_total_bytes = reader.archive().files.iter().fold(0u64, |acc, f| acc.saturating_add(f.size));
+    if declared_total_bytes > max_total_unpack_bytes {
+        return Err(TransferError::OverLimit {
+            reason: format!(
+                "7z archive declares {declared_total_bytes} unpacked bytes, exceeding ceiling {max_total_unpack_bytes}"
+            ),
+        });
+    }
+
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    let mut skipped_bytes = 0u64;
+    let mut aux_entries = 0u64;
+    let max_aux_entries = limits.max_files.saturating_mul(4).max(32);
+    let mut since_report = 0u64;
+    let mut seen_files_ci: HashSet<String> = HashSet::new();
+    let mut seen_dirs_ci: HashSet<String> = HashSet::new();
+    let mut buf = vec![0u8; COPY_BUF_LEN];
+    let mut abort_err: Option<TransferError> = None;
+
+    let res = reader.for_each_entries_with_decision(|entry, data_reader| {
+        if cancel.is_cancelled() {
+            abort_err = Some(TransferError::Cancelled);
+            return Ok(sevenz_rust2::EntryDecision::Stop);
+        }
+        if entry.is_anti_item() {
+            return Ok(sevenz_rust2::EntryDecision::Continue);
+        }
+        let unix_mode = entry.windows_attributes >> 16;
+        let is_win_reparse = (entry.windows_attributes & 0x0400) != 0;
+        let is_unix_symlink = (unix_mode & 0o170000) == 0o120000;
+        if is_win_reparse || is_unix_symlink {
+            abort_err = Some(TransferError::ArchiveRejected {
+                entry: entry.name.clone(),
+                reason: "symlinks are not allowed in 7z archives".to_owned(),
+            });
+            return Ok(sevenz_rust2::EntryDecision::Stop);
+        }
+
+        let is_dir = entry.is_directory();
+        let raw_norm = entry.name.replace('\\', "/");
+        let normalized = match normalize_rel_path(raw_norm.as_bytes(), is_dir) {
+            Ok(p) => p,
+            Err(e) => {
+                abort_err = Some(TransferError::from(e));
+                return Ok(sevenz_rust2::EntryDecision::Stop);
+            }
+        };
+        let path =
+            match filter_archive_entry_path(&normalized, is_dir, strip_components, norm_prefix.as_deref(), &allow_ci) {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    skipped_bytes = skipped_bytes.saturating_add(entry.size);
+                    if bytes.saturating_add(skipped_bytes) > max_total_unpack_bytes {
+                        abort_err = Some(TransferError::OverLimit {
+                            reason: format!(
+                                "7z solid-block skipped bytes exceed total unpack ceiling {max_total_unpack_bytes}"
+                            ),
+                        });
+                        return Ok(sevenz_rust2::EntryDecision::Stop);
+                    }
+                    return Ok(sevenz_rust2::EntryDecision::Continue);
+                }
+                Err(e) => {
+                    abort_err = Some(e);
+                    return Ok(sevenz_rust2::EntryDecision::Stop);
+                }
+            };
+
+        let path_ci = path.to_ascii_lowercase();
+        if is_dir {
+            aux_entries += 1;
+            if aux_entries > max_aux_entries {
+                abort_err = Some(TransferError::OverLimit {
+                    reason: format!("7z archive exceeds max directory entries {max_aux_entries}"),
+                });
+                return Ok(sevenz_rust2::EntryDecision::Stop);
+            }
+            if seen_files_ci.contains(&path_ci) {
+                abort_err = Some(TransferError::ArchiveRejected {
+                    entry: path,
+                    reason: "directory collides with existing file".to_owned(),
+                });
+                return Ok(sevenz_rust2::EntryDecision::Stop);
+            }
+            seen_dirs_ci.insert(path_ci);
+            if let Err(e) = create_real_dirs_ci_no_symlinks(dest, &path) {
+                abort_err = Some(TransferError::from(e));
+                return Ok(sevenz_rust2::EntryDecision::Stop);
+            }
+            return Ok(sevenz_rust2::EntryDecision::Continue);
+        }
+
+        if seen_dirs_ci.contains(&path_ci) || !seen_files_ci.insert(path_ci.clone()) {
+            abort_err = Some(TransferError::ArchiveRejected { entry: path, reason: "duplicate entry".to_owned() });
+            return Ok(sevenz_rust2::EntryDecision::Stop);
+        }
+        for (i, ch) in path_ci.char_indices() {
+            if ch == '/' {
+                let ancestor = &path_ci[..i];
+                if seen_files_ci.contains(ancestor) {
+                    abort_err = Some(TransferError::ArchiveRejected {
+                        entry: path,
+                        reason: "path collides with existing file".to_owned(),
+                    });
+                    return Ok(sevenz_rust2::EntryDecision::Stop);
+                }
+                seen_dirs_ci.insert(ancestor.to_owned());
+            }
+        }
+
+        files += 1;
+        if files > limits.max_files {
+            abort_err =
+                Some(TransferError::OverLimit { reason: format!("7z archive exceeds max_files {}", limits.max_files) });
+            return Ok(sevenz_rust2::EntryDecision::Stop);
+        }
+
+        let target_path = match path.rsplit_once('/') {
+            Some((parent_rel, leaf)) => match create_real_dirs_ci_no_symlinks(dest, parent_rel) {
+                Ok(dir) => dir.join(leaf),
+                Err(e) => {
+                    abort_err = Some(TransferError::from(e));
+                    return Ok(sevenz_rust2::EntryDecision::Stop);
+                }
+            },
+            None => dest.join(&path),
+        };
+        let executable = (unix_mode & 0o111) != 0 || path_ci.ends_with(".exe");
+        let mut out = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(if executable { 0o700 } else { 0o600 })
+            .open(&target_path)
+        {
+            Ok(f) => f,
+            Err(e) => {
+                abort_err = Some(match e.kind() {
+                    io::ErrorKind::AlreadyExists => {
+                        TransferError::ArchiveRejected { entry: path.clone(), reason: "duplicate entry".to_owned() }
+                    }
+                    _ => TransferError::from(e),
+                });
+                return Ok(sevenz_rust2::EntryDecision::Stop);
+            }
+        };
+
+        loop {
+            if cancel.is_cancelled() {
+                abort_err = Some(TransferError::Cancelled);
+                return Ok(sevenz_rust2::EntryDecision::Stop);
+            }
+            let n = match data_reader.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    abort_err = Some(TransferError::DecompressFailed { reason: format!("{path}: {e}") });
+                    return Ok(sevenz_rust2::EntryDecision::Stop);
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            bytes = bytes.saturating_add(n as u64);
+            if bytes > limits.max_bytes {
+                abort_err = Some(TransferError::OverLimit {
+                    reason: format!("7z archive exceeds max_extracted_bytes {}", limits.max_bytes),
+                });
+                return Ok(sevenz_rust2::EntryDecision::Stop);
+            }
+            if let Err(e) = out.write_all(&buf[..n]) {
+                abort_err = Some(TransferError::from(e));
+                return Ok(sevenz_rust2::EntryDecision::Stop);
+            }
+            since_report += n as u64;
+            if since_report >= REPORT_EVERY {
+                since_report = 0;
+                observer.on_progress(TransferProgress {
+                    phase: TransferPhase::Extracting,
+                    bytes_done: bytes,
+                    bytes_total: limits.max_bytes,
+                    pieces_done: 0,
+                    pieces_total: 1,
+                    files_done: files,
+                    files_total: limits.max_files,
+                });
+            }
+        }
+        Ok(sevenz_rust2::EntryDecision::Continue)
+    });
+
+    if let Some(err) = abort_err {
+        return Err(err);
+    }
+    res.map_err(|e| TransferError::DecompressFailed { reason: format!("7z extract: {e}") })?;
     Ok(crate::archive::ExtractSummary { files, bytes })
 }
 

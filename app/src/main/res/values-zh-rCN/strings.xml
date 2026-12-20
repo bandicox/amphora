@@ -529,7 +529,25 @@
     <!-- 游戏来源（插件，17-PLUGIN-ARCHITECTURE） -->
     <string name="plugins_subtitle">每个商店都是一个插件应用，带来自己的目录和下载。登录在插件里完成，Amphora 接触不到你的账号。</string>
     <string name="plugins_empty_title">没有安装插件</string>
-    <string name="plugins_empty_detail">先安装游戏来源插件 APK，再点刷新。插件在这里启用之前一直是停用的。</string>
+    <string name="plugins_empty_detail">安装 .apkg 插件包或游戏来源插件 APK 后点刷新即可使用。</string>
+    <string name="plugins_btn_install_bundle">安装插件包</string>
+    <string name="plugins_bundle_title">安装「%1$s」？</string>
+    <string name="plugins_bundle_body">插件在 WebAssembly 沙箱内运行，除下方声明的权限外无法访问文件或账号。继续前请核对发布者公钥。</string>
+    <string name="plugins_bundle_key">发布者公钥 · Ed25519</string>
+    <string name="plugins_bundle_domains">允许访问的域名</string>
+    <string name="plugins_bundle_secret_read_title">请求直接读取凭据</string>
+    <string name="plugins_bundle_secret_read_detail">该插件可在沙箱内直接读取已保存的凭据，而非仅由宿主注入请求头。</string>
+    <string name="plugins_bundle_key_mismatch_title">发布者公钥与已安装版本不一致</string>
+    <string name="plugins_bundle_key_mismatch_detail">如需更换不同发布者签名的插件包，请先移除当前已安装的插件。</string>
+    <string name="plugins_bundle_too_large">插件包超过 8 MiB 上限</string>
+    <string name="kv_version">版本</string>
+    <string name="kv_domains">域名</string>
+    <string name="btn_trust_install">信任并安装</string>
+    <string name="plugins_remove_title">移除「%1$s」？</string>
+    <string name="plugins_remove_body">未完成的安装会取消，插件包及其缓存的运行时文件会被删除。</string>
+    <string name="msg_plugin_installed">已安装 %1$s</string>
+    <string name="msg_plugin_removed">已移除 %1$s，它的游戏还在游戏库里</string>
+    <string name="msg_plugin_removed_games">已移除 %1$s，并删除了它的游戏</string>
     <string name="plugins_security_note">只启用你信任其开发者的插件：它们装的游戏以 Amphora 的权限运行。插件的签名证书一旦变化就会停用，需要你重新确认。</string>
     <string name="kv_plugin_id">插件 ID</string>
     <string name="kv_homepage">主页</string>

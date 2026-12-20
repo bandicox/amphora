@@ -4,6 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import build.amphora.core.CancelToken
+import build.amphora.core.PluginRuntimeException
+import build.amphora.core.TransferObserver
+import build.amphora.core.TransferPhase
+import build.amphora.core.TransferProgress
+import build.amphora.core.TransferSource
+import build.amphora.core.WasmInstallRequest
+import build.amphora.core.WasmLaunchPlan
+import build.amphora.core.WasmLaunchPrepareRequest
 import build.amphora.plugin.Capability
 import build.amphora.plugin.CompatTier
 import build.amphora.plugin.ControllerSupport
@@ -29,6 +38,7 @@ import build.amphora.plugin.SyncResult
 import build.amphora.plugin.SyncStatus
 import build.amphora.plugin.host.internal.AndroidPluginConnector
 import build.amphora.plugin.host.internal.AndroidPluginPackages
+import build.amphora.plugin.host.internal.AndroidWasmDownloadServiceController
 import build.amphora.plugin.host.internal.CloudConflictBackup
 import build.amphora.plugin.host.internal.CloudSaveFileBroker
 import build.amphora.plugin.host.internal.HostEnvironment
@@ -45,6 +55,9 @@ import build.amphora.plugin.host.internal.RegistryEntry
 import build.amphora.plugin.host.internal.SandboxPath
 import build.amphora.plugin.host.internal.SdkLibraryPort
 import build.amphora.plugin.host.internal.TAG
+import build.amphora.plugin.host.internal.WasmBackedSession
+import build.amphora.plugin.host.internal.WasmDownloadServiceController
+import build.amphora.plugin.host.internal.WasmPluginBackend
 import build.amphora.plugin.host.internal.deleteTree
 import build.amphora.plugin.host.internal.exists
 import build.amphora.plugin.host.internal.safeDirName
@@ -69,6 +82,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -109,6 +123,8 @@ public class PluginHost internal constructor(
     },
     private val isSessionRunning: () -> Boolean = { false },
     private val setExecutable: suspend (String, File, File) -> String?,
+    private val wasmBackend: WasmPluginBackend? = null,
+    private val downloadService: WasmDownloadServiceController = WasmDownloadServiceController.NoOp,
 ) {
     // Lock order: installLock(pluginId, sourceGameId), then attachLock(installId), then
     // syncLock(gameId), then connectLock(pluginId), then mutex. Binder calls never run under mutex.
@@ -117,6 +133,7 @@ public class PluginHost internal constructor(
     private val installLocks = ConcurrentHashMap<Pair<String, String>, Mutex>()
     private val attachLocks = ConcurrentHashMap<String, Mutex>()
     private val syncLocks = ConcurrentHashMap<String, Mutex>()
+    private val prepareLocks = ConcurrentHashMap<String, Mutex>()
     private val syncSlots = Semaphore(CLOUD_SYNC_PERMITS)
 
     private fun connectLock(pluginId: String): Mutex = connectLocks.computeIfAbsent(pluginId) { Mutex() }
@@ -128,11 +145,14 @@ public class PluginHost internal constructor(
 
     private fun syncLock(gameId: String): Mutex = syncLocks.computeIfAbsent(gameId) { Mutex() }
 
+    private fun prepareLock(pluginId: String): Mutex = prepareLocks.computeIfAbsent(pluginId) { Mutex() }
+
     @Volatile private var loaded = false
 
     @Volatile private var registry: List<RegistryEntry> = emptyList()
     private val pending = LinkedHashMap<String, InstallRecord>()
     private val tasks = HashMap<String, InstallTask>()
+    private val wasmTasks = ConcurrentHashMap<String, WasmInstallTask>()
     private val sessions = ConcurrentHashMap<String, PluginSession>()
     private val dataPlanes = ConcurrentHashMap<String, Semaphore>()
     private val reconnectDeaths = ConcurrentHashMap<String, AtomicInteger>()
@@ -158,13 +178,27 @@ public class PluginHost internal constructor(
     public suspend fun refresh() {
         ensureLoaded()
         val found = withContext(io) { packages.query() }
+        val wasmFound = withContext(io) { wasmBackend?.listInstalled().orEmpty() }
         mutex.withLock {
             val evaluation = withContext(io) { PluginTrust.evaluate(found, registry, packages::hasSigningCertificate) }
             if (evaluation.registry != registry) {
                 registry = evaluation.registry
                 withContext(io) { store.writeRegistry(registry) }
             }
-            _plugins.value = evaluation.plugins
+            val enabledAidlById =
+                evaluation.plugins
+                    .filter { it.trust == TrustStatus.Enabled }
+                    .associateBy { it.pluginId }
+            val resolvedWasm =
+                wasmFound.map { wp ->
+                    val aidlClaimant = enabledAidlById[wp.pluginId]
+                    if (aidlClaimant != null) {
+                        wp.copy(trust = TrustStatus.Conflict(aidlClaimant.packageName))
+                    } else {
+                        wp
+                    }
+                }
+            _plugins.value = (evaluation.plugins + resolvedWasm).sortedBy { it.packageName }
         }
         val enabled = _plugins.value.filter { it.trust == TrustStatus.Enabled }.map { it.packageName to it.pluginId }
         val untrusted = { session: PluginSession ->
@@ -178,6 +212,36 @@ public class PluginHost internal constructor(
             endTask(installId, task)
             updateInstall(installId) { it.copy(error = unavailable(task.session.plugin.pluginId)) }
         }
+        val enabledWasmIds = _plugins.value.filter {
+            it.isWasm && it.trust == TrustStatus.Enabled
+        }.map { it.pluginId }.toSet()
+        wasmTasks.values.filter { it.pluginId !in enabledWasmIds }.forEach { task ->
+            task.paused = false
+            task.cancel()
+        }
+    }
+
+    /**
+     * Cryptographically inspects a single-file `.apkg` WebAssembly plugin bundle without modifying
+     * disk, returning its verified publisher Ed25519 key, allowed network domains, and permissions
+     * for user trust confirmation.
+     */
+    public suspend fun inspectWasmBundle(bundleBytes: ByteArray): WasmPluginBundleInfo {
+        val backend = requireNotNull(wasmBackend) { "Wasm plugin runtime is not configured" }
+        return withContext(io) { backend.inspectBundle(bundleBytes) }
+    }
+
+    /**
+     * Verifies and installs a single-file `.apkg` WebAssembly plugin bundle pinned to
+     * [trustedPublicKeyHex], immediately enabling it in [plugins].
+     */
+    public suspend fun installWasmBundle(bundleBytes: ByteArray, trustedPublicKeyHex: String): DiscoveredPlugin {
+        ensureLoaded()
+        val backend = requireNotNull(wasmBackend) { "Wasm plugin runtime is not configured" }
+        val installed = withContext(io) { backend.installBundle(bundleBytes, trustedPublicKeyHex) }
+        sessions[installed.pluginId]?.let(::closeSession)
+        refresh()
+        return _plugins.value.firstOrNull { it.isWasm && it.pluginId == installed.pluginId } ?: installed
     }
 
     /**
@@ -230,6 +294,13 @@ public class PluginHost internal constructor(
      */
     public suspend fun disable(packageName: String, removeInstalledFiles: Boolean = false, pluginId: String? = null) {
         ensureLoaded()
+        val wasmTargetId =
+            WasmPluginBackend.pluginIdFromWasmPackage(packageName)
+                ?: pluginId?.takeIf { id -> _plugins.value.any { it.isWasm && it.pluginId == id } }
+        if (wasmTargetId != null && wasmBackend != null) {
+            disableWasmPlugin(wasmTargetId, removeInstalledFiles)
+            return
+        }
         val targetIds =
             mutex.withLock {
                 val targets = registry.filter {
@@ -281,6 +352,25 @@ public class PluginHost internal constructor(
         val plugin =
             _plugins.value.firstOrNull { it.pluginId == pluginId && it.trust == TrustStatus.Enabled }
                 ?: return@withLock null
+        if (plugin.isWasm) {
+            val backend = wasmBackend ?: return@withLock null
+            val backed = withContext(io) { backend.openSession(plugin, env.locale()) }
+            val session =
+                PluginSession(
+                    plugin = plugin,
+                    handshake = backed.handshake(),
+                    connection = null,
+                    dataPlane = dataPlanes.getOrPut(pluginId) { Semaphore(DATA_PLANE_PERMITS) },
+                    io = io,
+                    handshaker = null,
+                    onDead = ::onSessionDied,
+                    handshakeTimeoutMs = env.handshakeTimeoutMs,
+                    controlTimeoutMs = env.controlTimeoutMs,
+                    wasmSession = backed,
+                )
+            sessions[pluginId] = session
+            return@withLock session
+        }
         val pin = plugin.pinnedCertSha256 ?: return@withLock null
         if (!signedBy(plugin.packageName, pin)) {
             markSignatureChanged(plugin.packageName)
@@ -351,6 +441,19 @@ public class PluginHost internal constructor(
             if (fresh) tryEnableCasefoldDir(gameDir)
         }
         val effectiveTitle = (title ?: sourceGame?.title)?.trim()?.ifEmpty { null }
+        if (session.isWasm) {
+            return@withLock startWasmInstall(
+                plugin = session.plugin,
+                sourceGameId = sourceGameId,
+                variantId = variantId,
+                verify = verify,
+                allowMetered = allowMetered,
+                managed = managed,
+                gameDir = gameDir,
+                effectiveTitle = effectiveTitle,
+                sourceGame = sourceGame,
+            )
+        }
         val opId = UUID.randomUUID().toString()
         val provisionalId = "$PENDING_START_PREFIX$opId"
         val request =
@@ -491,7 +594,10 @@ public class PluginHost internal constructor(
         if (action == InstallAction.CANCEL) {
             synchronized(tasks) { tasks[installId] }?.broker?.revoke()
         }
-        val serialize = action == InstallAction.CANCEL || action == InstallAction.FORGET
+        val serialize =
+            action == InstallAction.CANCEL ||
+                action == InstallAction.FORGET ||
+                isWasmInstall(initial.pluginId, installId)
         if (serialize) {
             installLock(initial.pluginId, initial.sourceGameId).withLock {
                 applyControlInstall(installId, initial, action)
@@ -518,6 +624,10 @@ public class PluginHost internal constructor(
                 }
                 ?: return
         val effectiveId = active.installId
+        if (isWasmInstall(active.pluginId, effectiveId)) {
+            applyWasmControlInstall(active, action)
+            return
+        }
         val task = synchronized(tasks) { tasks[effectiveId] }
         if (action == InstallAction.CANCEL) task?.broker?.revoke()
         val isPendingStart = mutex.withLock { pending[effectiveId]?.pendingStart == true }
@@ -579,9 +689,24 @@ public class PluginHost internal constructor(
         ensureLoaded()
         val records = mutex.withLock { pending.values.toList() }.filter {
             (onlyPluginIds == null || it.pluginId in onlyPluginIds) &&
-                synchronized(tasks) { tasks[it.installId] }?.session?.isAlive != true
+                synchronized(tasks) { tasks[it.installId] }?.session?.isAlive != true &&
+                !wasmTasks.containsKey(it.installId)
         }
         for ((pluginId, group) in records.groupBy { it.pluginId }) {
+            val wasmPlugin = _plugins.value.firstOrNull {
+                it.isWasm && it.pluginId == pluginId &&
+                    it.trust == TrustStatus.Enabled
+            }
+            if (wasmPlugin != null && wasmBackend != null) {
+                group.forEach { record ->
+                    if (record.paused) {
+                        updateInstall(record.installId) { it.copy(status = InstallState.STATUS_PAUSED, error = null) }
+                    } else {
+                        launchWasmInstallTask(wasmPlugin, record, sourceGame = null)
+                    }
+                }
+                continue
+            }
             val session = attempt { connect(pluginId) }.getOrNull()
             if (session == null) {
                 group.forEach { record -> updateInstall(record.installId) { it.copy(error = unavailable(pluginId)) } }
@@ -650,8 +775,16 @@ public class PluginHost internal constructor(
             }
         }
         _installs.update { list -> list.filterNot { it.installId == record.installId && it.isTerminal } }
-        attempt { connect(record.pluginId)?.call { it.controlInstall(record.installId, InstallAction.FORGET) } }
-            .onFailure { Log.w(TAG, "FORGET ${record.installId} not delivered", it) }
+        val connected = attempt { connect(record.pluginId) }.getOrNull()
+        if (connected?.isWasm == true) {
+            wasmBackend?.cancelPendingOp(record.installId)
+            wasmBackend?.let { backend ->
+                withContext(io) { backend.cleanupOpParts(record.installId) }
+            }
+        } else if (connected != null) {
+            attempt { connected.call { it.controlInstall(record.installId, InstallAction.FORGET) } }
+                .onFailure { Log.w(TAG, "FORGET ${record.installId} not delivered", it) }
+        }
         return null
     }
 
@@ -749,6 +882,15 @@ public class PluginHost internal constructor(
         val session = connect(record.pluginId)
         if (session == null || !session.supportsLaunchPrepare) {
             return selectedResolved.toDirectLaunch(record)
+        }
+        if (session.isWasm) {
+            return prepareWasmLaunch(
+                plugin = session.plugin,
+                record = record,
+                gameDir = gameDir,
+                selectedResolved = selectedResolved,
+                localeOverride = localeOverride,
+            )
         }
 
         val sessionId = UUID.randomUUID().toString()
@@ -1840,8 +1982,9 @@ public class PluginHost internal constructor(
             if (error != null) reject(error)
             return RegisteredInstall(existing.key, storedTargets, newlyAdded = false)
         }
+        val effectiveAppId = result.steamAppId.takeIf { it > 0L } ?: record.steamAppId.takeIf { it > 0L }
         val (gameId, newlyAdded) =
-            when (val added = library.add(resolvedExe, gameDir, result.steamAppId.takeIf { it > 0L })) {
+            when (val added = library.add(resolvedExe, gameDir, effectiveAppId)) {
                 is AddResult.Added -> added.game.id to true
                 is AddResult.AlreadyAdded -> added.game.id.also { library.refresh(it) } to false
                 is AddResult.Rejected -> reject(added.reason)
@@ -1888,8 +2031,590 @@ public class PluginHost internal constructor(
         _installs.update { list -> list.map { if (it.installId == installId) transform(it) else it } }
     }
 
-    private fun InstallRecord.toActive(): ActiveInstall =
-        ActiveInstall(installId, pluginId, sourceGameId, variantId, File(gameDir), title = title, verify = verify)
+    private fun InstallRecord.toActive(): ActiveInstall = ActiveInstall(
+        installId = installId,
+        pluginId = pluginId,
+        sourceGameId = sourceGameId,
+        variantId = variantId,
+        gameDir = File(gameDir),
+        status = if (paused) InstallState.STATUS_PAUSED else InstallState.STATUS_QUEUED,
+        title = title,
+        verify = verify,
+    )
+
+    private fun isWasmInstall(pluginId: String, installId: String): Boolean = wasmTasks.containsKey(installId) ||
+        _plugins.value.any { it.isWasm && it.pluginId == pluginId } ||
+        sessions[pluginId]?.isWasm == true
+
+    private suspend fun disableWasmPlugin(pluginId: String, removeInstalledFiles: Boolean) {
+        val aidlClaimantActive = mutex.withLock { registry.any { it.pluginId == pluginId && !it.signatureChanged } }
+        val activeInstalls = _installs.value.filter { it.pluginId == pluginId && !it.isTerminal }
+        for (active in activeInstalls) {
+            val task = wasmTasks[active.installId]
+            if (task != null) {
+                task.paused = false
+                task.cancel()
+                task.job?.join()
+            }
+            wasmBackend?.cancelPendingOp(active.installId)
+            wasmBackend?.let { backend -> withContext(io) { backend.cleanupOpParts(active.installId) } }
+            val record = mutex.withLock { pending[active.installId] }
+            if (record != null) finish(record, null, InstallState.STATUS_CANCELLED, null)
+        }
+        syncDownloadService()
+        if (removeInstalledFiles && !aidlClaimantActive) {
+            _managedGames.value.filterValues { it.pluginId == pluginId }.keys.forEach { uninstallManagedGame(it) }
+        }
+        sessions[pluginId]?.takeIf { it.isWasm }?.let(::closeSession)
+        withContext(io) {
+            runCatching { wasmBackend?.removePlugin(pluginId) }
+                .onFailure { Log.w(TAG, "could not remove Wasm plugin $pluginId", it) }
+            if (!aidlClaimantActive) {
+                runCatching { deleteTree(File(runtimeRoot, safeDirName(pluginId))) }
+                    .onFailure { Log.w(TAG, "could not delete runtime dir for $pluginId", it) }
+            }
+        }
+        refresh()
+    }
+
+    private suspend fun startWasmInstall(
+        plugin: DiscoveredPlugin,
+        sourceGameId: String,
+        variantId: String,
+        verify: Boolean,
+        allowMetered: Boolean,
+        managed: ManagedGameRecord?,
+        gameDir: File,
+        effectiveTitle: String?,
+        sourceGame: SourceGame?,
+    ): ActiveInstall {
+        val opId = UUID.randomUUID().toString()
+        val record =
+            InstallRecord(
+                installId = opId,
+                pluginId = plugin.pluginId,
+                sourceGameId = sourceGameId,
+                variantId = variantId,
+                installedToken = managed?.buildToken,
+                gameDir = gameDir.path,
+                startedAt = env.clock(),
+                title = effectiveTitle,
+                compatTier = sanitizeCompatTier(sourceGame?.compatTier ?: managed?.compatTier ?: CompatTier.UNKNOWN),
+                compatNote = sanitizeCompatNote(sourceGame?.compatNote ?: managed?.compatNote),
+                controllerSupport =
+                sanitizeControllerSupport(
+                    sourceGame?.controllerSupport ?: managed?.controllerSupport ?: ControllerSupport.UNKNOWN,
+                ),
+                preferDirectTouch = sourceGame?.preferDirectTouch ?: managed?.preferDirectTouch ?: false,
+                verify = verify,
+                opId = opId,
+                pendingStart = false,
+                allowMetered = allowMetered,
+                steamAppId = sourceGame?.steamAppId ?: 0L,
+                paused = false,
+            )
+        mutex.withLock {
+            pending[opId] = record
+            saveInstalls()
+        }
+        val active = record.toActive().copy(sourceGame = sourceGame)
+        _installs.update { list ->
+            list.filterNot {
+                it.installId == opId ||
+                    (it.isTerminal && it.pluginId == plugin.pluginId && it.sourceGameId == sourceGameId)
+            } + active
+        }
+        launchWasmInstallTask(plugin, record, sourceGame)
+        return active
+    }
+
+    private fun launchWasmInstallTask(plugin: DiscoveredPlugin, record: InstallRecord, sourceGame: SourceGame?) {
+        val backend = wasmBackend ?: return
+        val cancelToken = CancelToken()
+        val task = WasmInstallTask(pluginId = plugin.pluginId, cancelToken = cancelToken)
+        wasmTasks.put(record.installId, task)?.let { previous ->
+            previous.cancel()
+        }
+        syncDownloadService()
+        val job =
+            scope.launch(io) {
+                var installSession: WasmBackedSession? = null
+                try {
+                    val gameDir = File(record.gameDir)
+                    val fresh = !gameDir.isDirectory
+                    if (fresh && !gameDir.mkdirs()) {
+                        throw PluginException(pluginError(PluginError.CODE_STORAGE, "Cannot create $gameDir"))
+                    }
+                    if (fresh) tryEnableCasefoldDir(gameDir)
+                    if (!backend.partDir.isDirectory) backend.partDir.mkdirs()
+
+                    installSession = backend.openSession(plugin, env.locale())
+                    task.session = installSession
+                    if (cancelToken.isCancelled()) throw PluginRuntimeException.Cancelled()
+
+                    updateInstall(record.installId) { it.copy(status = InstallState.STATUS_RUNNING, error = null) }
+                    syncDownloadService()
+
+                    var lastReportMs = 0L
+                    var speedWindowStartMs = env.clock()
+                    var speedWindowStartBytes = 0L
+                    var smoothedSpeedBps = 0L
+                    var lastPhase: TransferPhase? = null
+                    val observer =
+                        object : TransferObserver {
+                            override fun onProgress(progress: TransferProgress) {
+                                val now = env.clock()
+                                val bytesDone = progress.bytesDone.toLong().coerceAtLeast(0L)
+                                val bytesTotal = progress.bytesTotal.toLong().coerceAtLeast(0L)
+                                val phaseChanged = progress.phase != lastPhase
+                                if (!phaseChanged && now - lastReportMs < WASM_PROGRESS_INTERVAL_MS) return
+                                lastReportMs = now
+                                lastPhase = progress.phase
+
+                                val elapsedMs = now - speedWindowStartMs
+                                if (elapsedMs >= 500L) {
+                                    val delta = (bytesDone - speedWindowStartBytes).coerceAtLeast(0L)
+                                    val instantBps = (delta * 1000L) / elapsedMs
+                                    smoothedSpeedBps =
+                                        if (smoothedSpeedBps <= 0L) {
+                                            instantBps
+                                        } else {
+                                            (smoothedSpeedBps * 2 + instantBps) / 3
+                                        }
+                                    speedWindowStartMs = now
+                                    speedWindowStartBytes = bytesDone
+                                }
+                                val eta =
+                                    if (smoothedSpeedBps > 0L && bytesTotal > bytesDone) {
+                                        ((bytesTotal - bytesDone) / smoothedSpeedBps).coerceAtMost(
+                                            Int.MAX_VALUE.toLong(),
+                                        ).toInt()
+                                    } else {
+                                        -1
+                                    }
+                                val status =
+                                    when (progress.phase) {
+                                        TransferPhase.VERIFYING,
+                                        TransferPhase.COMMITTING,
+                                        -> InstallState.STATUS_VERIFYING
+                                        TransferPhase.DOWNLOADING,
+                                        TransferPhase.EXTRACTING,
+                                        -> InstallState.STATUS_RUNNING
+                                    }
+                                updateInstall(record.installId) {
+                                    if (it.isTerminal || task.paused) {
+                                        it
+                                    } else {
+                                        it.copy(
+                                            status = status,
+                                            bytesDone = bytesDone,
+                                            bytesTotal = bytesTotal,
+                                            filesDone = progress.filesDone.toInt().coerceAtLeast(0),
+                                            filesTotal = progress.filesTotal.toInt().coerceAtLeast(0),
+                                            speedBps = smoothedSpeedBps,
+                                            etaSeconds = eta,
+                                            error = null,
+                                        )
+                                    }
+                                }
+                                syncDownloadService()
+                            }
+
+                            override fun onSourceAuthExpired(sourceId: String): TransferSource? = null
+                        }
+
+                    val available = runCatching { env.allocatable(gameDir) }.getOrNull()?.takeIf { it > 0L }
+                    val request =
+                        WasmInstallRequest(
+                            opId = record.installId,
+                            sourceGameId = record.sourceGameId,
+                            variantId = record.variantId,
+                            gameDir = record.gameDir,
+                            partDir = backend.partDir.path,
+                            installedToken = record.installedToken,
+                            verify = record.verify,
+                            allowMetered = record.allowMetered,
+                            limits = WasmBackedSession.defaultTransferLimits(WASM_INSTALL_WORKERS, available),
+                        )
+                    val outcome = installSession.installGame(request, observer, cancelToken)
+                    val installResult = WasmPluginBackend.toInstallResult(outcome, steamAppId = record.steamAppId)
+                    completeWasm(record, task, installResult, sourceGame)
+                } catch (_: PluginRuntimeException.Cancelled) {
+                    handleWasmInstallCancelled(record, task)
+                } catch (_: CancellationException) {
+                    handleWasmInstallCancelled(record, task)
+                } catch (e: PluginRuntimeException) {
+                    val mapped = WasmPluginBackend.mapRuntimeException(e)
+                    finish(record, null, InstallState.STATUS_FAILED, mapped.error)
+                } catch (e: PluginException) {
+                    finish(record, null, InstallState.STATUS_FAILED, e.error)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Wasm install ${record.installId} failed", e)
+                    finish(
+                        record,
+                        null,
+                        InstallState.STATUS_FAILED,
+                        pluginError(PluginError.CODE_UNKNOWN, e.message ?: e.javaClass.simpleName, retryable = true),
+                    )
+                } finally {
+                    task.session = null
+                    installSession?.close()
+                    wasmTasks.remove(record.installId, task)
+                    syncDownloadService()
+                }
+            }
+        task.job = job
+    }
+
+    private suspend fun handleWasmInstallCancelled(record: InstallRecord, task: WasmInstallTask) {
+        withContext(NonCancellable) {
+            // If this task was already superseded by a resumed replacement, never clobber the active task.
+            if (wasmTasks[record.installId] !== task) return@withContext
+            if (task.paused) {
+                mutex.withLock {
+                    pending[record.installId]?.let { existing ->
+                        pending[record.installId] = existing.copy(paused = true)
+                        saveInstalls()
+                    }
+                }
+                updateInstall(record.installId) {
+                    if (it.isTerminal) {
+                        it
+                    } else {
+                        it.copy(status = InstallState.STATUS_PAUSED, speedBps = 0L, etaSeconds = -1, error = null)
+                    }
+                }
+            } else {
+                wasmBackend?.cancelPendingOp(record.installId)
+                wasmBackend?.let { backend -> withContext(io) { backend.cleanupOpParts(record.installId) } }
+                val stillPending = mutex.withLock { record.installId in pending }
+                if (stillPending) {
+                    finish(record, null, InstallState.STATUS_CANCELLED, null)
+                }
+            }
+        }
+    }
+
+    private suspend fun completeWasm(
+        record: InstallRecord,
+        task: WasmInstallTask,
+        result: InstallResult,
+        sourceGame: SourceGame?,
+    ) {
+        if (wasmTasks[record.installId] !== task) return
+        if (task.cancelToken.isCancelled()) {
+            handleWasmInstallCancelled(record, task)
+            return
+        }
+        val registered =
+            try {
+                register(record, result)
+            } catch (e: InstallRejected) {
+                finish(record, null, InstallState.STATUS_FAILED, e.error)
+                return
+            }
+        val gameId = registered.gameId
+        val committed =
+            mutex.withLock {
+                if (record.installId !in pending) {
+                    false
+                } else {
+                    val previous =
+                        _managedGames.value.values.firstOrNull {
+                            it.pluginId == record.pluginId && it.sourceGameId == record.sourceGameId
+                        }
+                    val managed =
+                        ManagedGameRecord(
+                            pluginId = record.pluginId,
+                            sourceGameId = record.sourceGameId,
+                            variantId = result.variantId ?: record.variantId,
+                            buildToken = result.buildToken.orEmpty(),
+                            installId = record.installId,
+                            gameDir = record.gameDir,
+                            launchTargets = registered.launchTargets,
+                            selectedLaunchIndex = resolveSelectedIndex(previous, registered.launchTargets),
+                            compatTier =
+                            record.compatTier.takeIf { it != CompatTier.UNKNOWN }
+                                ?: previous?.compatTier
+                                ?: CompatTier.UNKNOWN,
+                            compatNote = record.compatNote ?: previous?.compatNote,
+                            controllerSupport =
+                            record.controllerSupport.takeIf { it != ControllerSupport.UNKNOWN }
+                                ?: previous?.controllerSupport
+                                ?: ControllerSupport.UNKNOWN,
+                            preferDirectTouch = record.preferDirectTouch || (previous?.preferDirectTouch == true),
+                            cloudAutoSync = previous?.cloudAutoSync ?: true,
+                            lastCloudSyncMs = previous?.lastCloudSyncMs ?: 0L,
+                            lastCloudSyncStatus = previous?.lastCloudSyncStatus ?: -1,
+                            cloudPendingUpload = previous?.cloudPendingUpload ?: false,
+                            storeTitle = registered.title ?: previous?.storeTitle,
+                        )
+                    val games =
+                        _managedGames.value.filterValues {
+                            it.pluginId != record.pluginId || it.sourceGameId != record.sourceGameId
+                        } + (gameId to managed)
+                    withContext(io) { store.writeGames(games) }
+                    _managedGames.value = games
+                    pending.remove(record.installId)
+                    saveInstalls()
+                    true
+                }
+            }
+        if (!committed) {
+            if (registered.newlyAdded) {
+                runCatching { library.remove(gameId) }
+                    .onFailure { Log.w(TAG, "rollback library.remove($gameId) failed", it) }
+            }
+            return
+        }
+        wasmBackend?.let { backend -> withContext(io) { backend.cleanupOpParts(record.installId) } }
+        wasmTasks.remove(record.installId, task)
+        syncDownloadService()
+        updateInstall(record.installId) {
+            it.copy(
+                status = InstallState.STATUS_DONE,
+                speedBps = 0L,
+                etaSeconds = -1,
+                error = null,
+                gameId = gameId,
+                sourceGame = sourceGame ?: it.sourceGame,
+            )
+        }
+    }
+
+    private suspend fun applyWasmControlInstall(active: ActiveInstall, action: Int) {
+        val id = active.installId
+        val task = wasmTasks[id]
+        when (action) {
+            InstallAction.PAUSE -> {
+                if (active.isTerminal) return
+                if (task != null) {
+                    task.paused = true
+                    task.cancel()
+                    task.job?.join()
+                }
+                mutex.withLock {
+                    pending[id]?.let { existing ->
+                        pending[id] = existing.copy(paused = true)
+                        saveInstalls()
+                    }
+                }
+                updateInstall(id) {
+                    it.copy(status = InstallState.STATUS_PAUSED, speedBps = 0L, etaSeconds = -1, error = null)
+                }
+                syncDownloadService()
+            }
+            InstallAction.RESUME -> {
+                if (active.isTerminal) return
+                if (task != null) {
+                    task.paused = true
+                    task.cancel()
+                    task.job?.join()
+                }
+                val plugin =
+                    _plugins.value.firstOrNull {
+                        it.isWasm && it.pluginId == active.pluginId && it.trust == TrustStatus.Enabled
+                    } ?: throw PluginException(unavailable(active.pluginId))
+                val record =
+                    mutex.withLock {
+                        pending[id]?.copy(paused = false)?.also {
+                            pending[id] = it
+                            saveInstalls()
+                        }
+                    } ?: return
+                updateInstall(id) { it.copy(status = InstallState.STATUS_QUEUED, error = null) }
+                launchWasmInstallTask(plugin, record, active.sourceGame)
+            }
+            InstallAction.CANCEL -> {
+                task?.let {
+                    it.paused = false
+                    it.cancel()
+                    it.job?.join()
+                }
+                wasmBackend?.cancelPendingOp(id)
+                wasmBackend?.let { backend -> withContext(io) { backend.cleanupOpParts(id) } }
+                val record = mutex.withLock { pending[id] }
+                if (record != null) finish(record, null, InstallState.STATUS_CANCELLED, null)
+                syncDownloadService()
+            }
+            InstallAction.FORGET -> {
+                task?.let {
+                    it.paused = false
+                    it.cancel()
+                    it.job?.join()
+                }
+                wasmBackend?.cancelPendingOp(id)
+                forget(active, null)
+                wasmBackend?.let { backend ->
+                    withContext(io) { backend.cleanupOpParts(id) }
+                }
+                syncDownloadService()
+            }
+        }
+    }
+
+    private suspend fun prepareWasmLaunch(
+        plugin: DiscoveredPlugin,
+        record: ManagedGameRecord,
+        gameDir: File,
+        selectedResolved: ResolvedSelectedTarget,
+        localeOverride: String?,
+    ): PreparedPluginLaunch? = prepareLock(plugin.pluginId).withLock {
+        val backend = wasmBackend ?: return@withLock selectedResolved.toDirectLaunch(record)
+        val runtimeDir = File(runtimeRoot, safeDirName(record.pluginId))
+        withContext(io) {
+            if (!runtimeDir.isDirectory && !runtimeDir.mkdirs()) {
+                throw PluginException(pluginError(PluginError.CODE_STORAGE, "Cannot create $runtimeDir"))
+            }
+        }
+        val effectiveLocale = localeOverride?.trim()?.takeIf { it.isNotEmpty() } ?: env.locale()
+        val cancelToken = CancelToken()
+        val noOpObserver =
+            object : TransferObserver {
+                override fun onProgress(progress: TransferProgress) = Unit
+                override fun onSourceAuthExpired(sourceId: String): TransferSource? = null
+            }
+        val timedOutPlan =
+            kotlinx.coroutines.withTimeoutOrNull(WASM_PREPARE_LAUNCH_TIMEOUT_MS) {
+                kotlinx.coroutines.suspendCancellableCoroutine<Result<WasmLaunchPlan?>> { continuation ->
+                    val activeSession = AtomicReference<WasmBackedSession?>()
+                    continuation.invokeOnCancellation {
+                        cancelToken.cancel()
+                        activeSession.get()?.cancelNetwork()
+                    }
+                    val dispatcher =
+                        (io[kotlin.coroutines.ContinuationInterceptor] as? kotlinx.coroutines.CoroutineDispatcher)
+                            ?: Dispatchers.IO
+                    dispatcher.dispatch(kotlin.coroutines.EmptyCoroutineContext) {
+                        if (!continuation.isActive) return@dispatch
+                        val result = runCatching {
+                            val prepSession = backend.openSession(plugin, effectiveLocale)
+                            activeSession.set(prepSession)
+                            try {
+                                if (cancelToken.isCancelled()) throw CancellationException("prepareLaunch cancelled")
+                                val request =
+                                    WasmLaunchPrepareRequest(
+                                        opId = null,
+                                        sourceGameId = record.sourceGameId,
+                                        variantId = record.variantId,
+                                        buildToken = record.buildToken,
+                                        exeRelPath = selectedResolved.exeRelPath,
+                                        workingDirRel = selectedResolved.workingDirRel.ifEmpty { null },
+                                        gameDir = gameDir.canonicalFile.path,
+                                        gameDosDir = toWineDosPath(gameDir),
+                                        runtimeDir = runtimeDir.canonicalFile.path,
+                                        runtimeDosDir = toWineDosPath(runtimeDir),
+                                        locale = effectiveLocale,
+                                        limits = WasmBackedSession.defaultTransferLimits(4, null, maxAttempts = 2),
+                                    )
+                                prepSession.prepareLaunch(request, noOpObserver, cancelToken)
+                            } finally {
+                                activeSession.set(null)
+                                prepSession.close()
+                            }
+                        }
+                        continuation.resume(result) { _, _, _ -> }
+                    }
+                }
+            }
+        if (timedOutPlan == null) {
+            cancelToken.cancel()
+            Log.w(
+                TAG,
+                "Wasm prepareLaunch(${plugin.pluginId}) timed out after ${WASM_PREPARE_LAUNCH_TIMEOUT_MS}ms; falling back to direct launch",
+            )
+            return@withLock selectedResolved.toDirectLaunch(record)
+        }
+        val plan: WasmLaunchPlan? = timedOutPlan.getOrThrow()
+        if (plan == null) {
+            return@withLock selectedResolved.toDirectLaunch(record)
+        }
+        val extras =
+            try {
+                withContext(io) {
+                    val exeFile = File(plan.executablePath).canonicalFile
+                    val workFile = File(plan.workingDir).canonicalFile
+                    require(exeFile.isFile) { "Launch executable ${plan.executablePath} does not exist" }
+                    require(workFile.isDirectory) { "Launch working dir ${plan.workingDir} does not exist" }
+                    val envMap = LinkedHashMap<String, String>()
+                    val redacted = HashSet<String>()
+                    for (entry in plan.env) {
+                        val name = entry.name.trim()
+                        val value = entry.value
+                        if (!VALID_LAUNCH_ENV_NAME.matches(name) || '\u0000' in value) continue
+                        if (value.length > MAX_LAUNCH_ENV_VALUE_CHARS) continue
+                        if (name !in envMap && envMap.size >= MAX_LAUNCH_ENV_ENTRIES) continue
+                        envMap[name] = value
+                        if (entry.redacted) redacted += name
+                    }
+                    val planArgs = checkedArgs(plan.args)
+                    val mergedArgs = if (planArgs.isEmpty() && selectedResolved.args.isNotEmpty()) {
+                        selectedResolved.args
+                    } else {
+                        planArgs
+                    }
+                    LaunchExtras(
+                        executableOverride = exeFile,
+                        workingDirOverride = workFile,
+                        args = mergedArgs,
+                        env = envMap,
+                        redactedEnvKeys = redacted,
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is SecurityException || e is IllegalArgumentException) {
+                    throw PluginException(
+                        pluginError(PluginError.CODE_CORRUPT, e.message ?: "Invalid plugin launch plan"),
+                        e,
+                    )
+                }
+                throw e
+            }
+        return@withLock PreparedPluginLaunch(
+            sessionId = "",
+            pluginId = record.pluginId,
+            sourceGameId = record.sourceGameId,
+            extras = extras,
+            sessionDir = gameDir,
+        )
+    }
+
+    private fun syncDownloadService() {
+        val activeIds = wasmTasks.keys
+        if (activeIds.isEmpty()) {
+            downloadService.update(activeCount = 0, title = null, bytesDone = 0L, bytesTotal = 0L)
+            return
+        }
+        val running =
+            _installs.value.filter {
+                it.installId in activeIds && !it.isTerminal && it.status != InstallState.STATUS_PAUSED
+            }
+        if (running.isEmpty()) {
+            downloadService.update(activeCount = 0, title = null, bytesDone = 0L, bytesTotal = 0L)
+            return
+        }
+        val lead = running.first()
+        downloadService.update(
+            activeCount = running.size,
+            title = lead.title ?: lead.sourceGameId,
+            bytesDone = running.sumOf { it.bytesDone.coerceAtLeast(0L) },
+            bytesTotal = running.sumOf { it.bytesTotal.coerceAtLeast(0L) },
+        )
+    }
+
+    private class WasmInstallTask(val pluginId: String, val cancelToken: CancelToken) {
+        @Volatile var paused: Boolean = false
+
+        @Volatile var session: WasmBackedSession? = null
+
+        @Volatile var job: Job? = null
+
+        fun cancel() {
+            cancelToken.cancel()
+            session?.cancelNetwork()
+            job?.cancel()
+        }
+    }
 
     private fun unavailable(pluginId: String): PluginError =
         pluginError(PluginError.CODE_NEEDS_SETUP, "Plugin $pluginId is not enabled or not reachable", retryable = true)
@@ -1937,6 +2662,9 @@ public class PluginHost internal constructor(
         private val VALID_LAUNCH_ENV_NAME = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
         private const val MAX_LAUNCH_ENV_ENTRIES = 64
         private const val MAX_LAUNCH_ENV_VALUE_CHARS = 32 * 1024
+        private const val WASM_INSTALL_WORKERS = 6
+        private const val WASM_PROGRESS_INTERVAL_MS = 150L
+        private const val WASM_PREPARE_LAUNCH_TIMEOUT_MS = 45_000L
         internal fun checkedArgs(args: List<String>): List<String> {
             require(
                 args.size <= 128 && args.sumOf { it.length + 1 } <= 32_767 &&
@@ -2017,6 +2745,8 @@ public class PluginHost internal constructor(
             sessionsRoot = File(app.cacheDir, "plugin-host/sessions"),
             userdataDir = { prefixId -> sdk.prefixes.info(prefixId).userdata },
             isSessionRunning = { sdk.sessions.state.value !is SessionState.Idle },
+            wasmBackend = WasmPluginBackend(File(sdk.dataDir, "plugin-host/wasm")),
+            downloadService = AndroidWasmDownloadServiceController(app),
         )
     }
 }

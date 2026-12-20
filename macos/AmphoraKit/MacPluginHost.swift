@@ -302,6 +302,20 @@ public final class MacPluginHost: Sendable {
         )
     }
 
+    public func inspectPackageBundle(bundleZipBytes: Data) throws -> InstalledPluginSummary {
+        try runtime.inspectPackageBundle(bundleZipBytes: bundleZipBytes)
+    }
+
+    public func installPackageBundle(
+        bundleZipBytes: Data,
+        trustedPublicKeysHex: [String] = []
+    ) throws -> InstalledPluginSummary {
+        try runtime.installPackageBundle(
+            bundleZipBytes: bundleZipBytes,
+            trustedPublicKeysHex: trustedPublicKeysHex
+        )
+    }
+
     public func listInstalled() throws -> [InstalledPluginSummary] {
         try runtime.listInstalled()
     }

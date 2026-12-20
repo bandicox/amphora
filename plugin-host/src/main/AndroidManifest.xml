@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Package visibility (Android 11+): merged into every host that embeds
          :plugin-host, so discovery sees installed game-source plugins. -->
     <queries>
@@ -8,4 +12,11 @@
             <action android:name="build.amphora.action.GAME_SOURCE_PLUGIN" />
         </intent>
     </queries>
+
+    <application>
+        <service
+            android:name="build.amphora.plugin.host.internal.WasmDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+    </application>
 </manifest>

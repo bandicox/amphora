@@ -25,10 +25,39 @@ public data class DiscoveredPlugin(
     /** The certificate pinned when the user enabled the plugin, or null. */
     val pinnedCertSha256: String?,
     val trust: TrustStatus,
+    /** True when backed by a sandboxed WebAssembly plugin bundle instead of an AIDL APK. */
+    val isWasm: Boolean = false,
+    /** Semantic version reported by the plugin manifest (Wasm bundles). */
+    val version: String? = null,
+    /** Short description declared in the signed plugin manifest (Wasm bundles). */
+    val summary: String? = null,
+    /** Network domains authorized in the signed plugin manifest (Wasm bundles). */
+    val allowedDomains: List<String> = emptyList(),
+    /** Exact domains authorized to receive host-injected vault secrets (Wasm bundles). */
+    val secretDomains: List<String> = emptyList(),
+    /** True when the manifest permits raw secret reads inside Wasm memory. */
+    val allowSecretRead: Boolean = false,
 ) {
     /** Stable key distinguishing multiple plugin services declared inside the same APK. */
     public val key: String get() = "$packageName/$serviceName"
 }
+
+/** Cryptographically verified metadata of a `.apkg` Wasm plugin bundle prior to user trust approval. */
+public data class WasmPluginBundleInfo(
+    val pluginId: String,
+    val version: String,
+    val displayName: String,
+    val summary: String,
+    val homepage: String?,
+    val publisherKeyId: String,
+    val publisherPublicKeyHex: String,
+    val wasmSha256: String,
+    val wasmSizeBytes: Long,
+    val allowedDomains: List<String>,
+    val secretDomains: List<String>,
+    val capabilities: List<String>,
+    val allowSecretRead: Boolean,
+)
 
 /** Why a [DiscoveredPlugin] can or cannot be used. Only [Enabled] plugins are ever bound. */
 public sealed interface TrustStatus {

@@ -207,7 +207,7 @@ impl PluginPackageManifest {
             }
         }
         for cap in &self.capabilities {
-            if !matches!(cap.as_str(), "catalog" | "install" | "search" | "feeds") {
+            if !matches!(cap.as_str(), "catalog" | "install" | "search" | "feeds" | "launch_prepare") {
                 return Err(PluginRuntimeError::InvalidManifest { reason: format!("unknown capability '{cap}'") });
             }
         }
@@ -439,6 +439,9 @@ pub fn is_valid_exact_hostname(host: &str) -> bool {
     }
     let labels: Vec<&str> = host.split('.').collect();
     if labels.len() < 2 {
+        return false;
+    }
+    if labels.last().is_none_or(|tld| tld.bytes().all(|b| b.is_ascii_digit())) {
         return false;
     }
     labels.iter().all(|label| {

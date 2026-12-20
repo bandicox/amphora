@@ -1,6 +1,5 @@
 package build.amphora.plugins
 
-import android.os.ParcelFileDescriptor
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -580,11 +579,7 @@ class CatalogViewModel(private val graph: AppGraph, val pluginId: String) : View
         val current = session ?: return null
         return artwork.getOrLoad(pluginId, sourceGameId) {
             try {
-                current.openArtwork(sourceGameId, ArtworkKind.COVER)?.let { pfd ->
-                    withContext(Dispatchers.IO) {
-                        ParcelFileDescriptor.AutoCloseInputStream(pfd).use(PluginArtworkCache::readBounded)
-                    }
-                }
+                current.fetchArtworkBytes(sourceGameId, ArtworkKind.COVER)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: PluginException) {

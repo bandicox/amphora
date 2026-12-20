@@ -9,6 +9,7 @@ pub const CAP_CATALOG: u32 = 1 << 0;
 pub const CAP_INSTALL: u32 = 1 << 1;
 pub const CAP_SEARCH: u32 = 1 << 2;
 pub const CAP_FEEDS: u32 = 1 << 3;
+pub const CAP_LAUNCH_PREPARE: u32 = 1 << 5;
 
 #[derive(Clone, PartialEq, Message)]
 pub struct KeyValue {
@@ -129,6 +130,14 @@ pub enum ArchiveFormatKind {
     TarXz = 3,
     TarGz = 4,
     TarZst = 5,
+    SevenZ = 6,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum LaunchPathBase {
+    Game = 0,
+    Runtime = 1,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
@@ -399,13 +408,41 @@ pub enum PluginEventPayload {
     TimerFired(TimerFiredEvent),
     #[prost(message, tag = "20")]
     SecretValue(SecretValueEvent),
+    #[prost(message, tag = "21")]
+    PrepareLaunch(PrepareLaunchEvent),
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct PrepareLaunchEvent {
+    #[prost(string, tag = "1")]
+    pub op_id: String,
+    #[prost(string, tag = "2")]
+    pub source_game_id: String,
+    #[prost(string, tag = "3")]
+    pub variant_id: String,
+    #[prost(string, tag = "4")]
+    pub build_token: String,
+    #[prost(string, tag = "5")]
+    pub exe_rel_path: String,
+    #[prost(string, tag = "6")]
+    pub working_dir_rel: String,
+    #[prost(string, tag = "7")]
+    pub game_dos_dir: String,
+    #[prost(string, tag = "8")]
+    pub runtime_dos_dir: String,
+    #[prost(string, tag = "9")]
+    pub locale: String,
+    #[prost(uint32, tag = "10")]
+    pub exe_pe_arch: u32,
+    #[prost(message, repeated, tag = "11")]
+    pub runtime_files: Vec<InstalledFile>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct PluginEvent {
     #[prost(
         oneof = "PluginEventPayload",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21"
     )]
     pub payload: Option<PluginEventPayload>,
     #[prost(uint64, tag = "100")]
@@ -554,6 +591,14 @@ pub struct RunArchiveJobEffect {
     pub strip_components: u32,
     #[prost(string, tag = "9")]
     pub target_filename: String,
+    #[prost(bool, tag = "10")]
+    pub target_runtime_dir: bool,
+    #[prost(string, tag = "11")]
+    pub target_subdir: String,
+    #[prost(string, tag = "12")]
+    pub extract_prefix: String,
+    #[prost(string, repeated, tag = "13")]
+    pub extract_allowlist: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -726,6 +771,48 @@ pub struct OpFailedEffect {
     pub retryable: bool,
 }
 
+#[derive(Clone, PartialEq, Message)]
+pub struct RuntimeFileWrite {
+    #[prost(string, tag = "1")]
+    pub rel_path: String,
+    #[prost(bytes = "vec", tag = "2")]
+    pub content: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct LaunchEnvVar {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(string, tag = "2")]
+    pub value: String,
+    #[prost(bool, tag = "3")]
+    pub redacted: bool,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct PrepareLaunchResultEffect {
+    #[prost(string, tag = "1")]
+    pub op_id: String,
+    #[prost(bool, tag = "2")]
+    pub use_override: bool,
+    #[prost(enumeration = "LaunchPathBase", tag = "3")]
+    pub executable_base: i32,
+    #[prost(string, tag = "4")]
+    pub executable_rel_path: String,
+    #[prost(enumeration = "LaunchPathBase", tag = "5")]
+    pub working_dir_base: i32,
+    #[prost(string, tag = "6")]
+    pub working_dir_rel_path: String,
+    #[prost(string, repeated, tag = "7")]
+    pub args: Vec<String>,
+    #[prost(message, repeated, tag = "8")]
+    pub env: Vec<LaunchEnvVar>,
+    #[prost(message, repeated, tag = "9")]
+    pub runtime_writes: Vec<RuntimeFileWrite>,
+    #[prost(string, repeated, tag = "10")]
+    pub runtime_deletes: Vec<String>,
+}
+
 #[derive(Clone, PartialEq, Oneof)]
 pub enum PluginEffectPayload {
     #[prost(message, tag = "1")]
@@ -772,13 +859,15 @@ pub enum PluginEffectPayload {
     SecretGet(SecretGetEffect),
     #[prost(message, tag = "22")]
     RunTransferJob(RunTransferJobEffect),
+    #[prost(message, tag = "23")]
+    PrepareLaunchResult(PrepareLaunchResultEffect),
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct PluginEffect {
     #[prost(
         oneof = "PluginEffectPayload",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23"
     )]
     pub payload: Option<PluginEffectPayload>,
 }
@@ -853,6 +942,10 @@ mod tests {
                     format: ArchiveFormatKind::Zip as i32,
                     strip_components: 0,
                     target_filename: String::new(),
+                    target_runtime_dir: false,
+                    target_subdir: String::new(),
+                    extract_prefix: String::new(),
+                    extract_allowlist: Vec::new(),
                 })),
             ],
         };
@@ -891,16 +984,47 @@ mod tests {
 
         let event_branches = count_oneof_branches("PluginEvent");
         let effect_branches = count_oneof_branches("PluginEffect");
-        assert_eq!(event_branches.len(), 20, "frozen E1 baseline has 20 PluginEvent branches");
-        assert_eq!(effect_branches.len(), 22, "frozen E1 baseline has 22 PluginEffect branches");
-        // Criterion #4 hard ceiling: frozen 42 + at most 2 unexpected additions = 44
+        assert_eq!(event_branches.len(), 21, "expected 21 PluginEvent branches (20 E1 + PrepareLaunch)");
+        assert_eq!(effect_branches.len(), 23, "expected 23 PluginEffect branches (22 E1 + PrepareLaunchResult)");
+        // Criterion #4 hard ceiling: frozen 42 + at most 2 additions = 44
         assert!(event_branches.len() + effect_branches.len() <= 44);
         for (i, (_, tag)) in event_branches.iter().enumerate() {
-            assert_eq!(*tag, (i + 1) as u32, "PluginEvent tags must stay contiguous 1..=20");
+            assert_eq!(*tag, (i + 1) as u32, "PluginEvent tags must stay contiguous 1..=21");
         }
         for (i, (_, tag)) in effect_branches.iter().enumerate() {
-            assert_eq!(*tag, (i + 1) as u32, "PluginEffect tags must stay contiguous 1..=22");
+            assert_eq!(*tag, (i + 1) as u32, "PluginEffect tags must stay contiguous 1..=23");
         }
+
+        let prep_ev = PluginEvent::new(PluginEventPayload::PrepareLaunch(PrepareLaunchEvent {
+            op_id: "prep-1".to_owned(),
+            source_game_id: "42".to_owned(),
+            variant_id: "public".to_owned(),
+            build_token: "b:1".to_owned(),
+            exe_rel_path: "Game.exe".to_owned(),
+            working_dir_rel: String::new(),
+            game_dos_dir: "Z:\\games\\42".to_owned(),
+            runtime_dos_dir: "Z:\\rt".to_owned(),
+            locale: "en-US".to_owned(),
+            exe_pe_arch: 64,
+            runtime_files: vec![InstalledFile { rel_path: "helper/loader.exe".to_owned(), size_bytes: 100 }],
+        }));
+        assert_eq!(PluginEvent::decode(prep_ev.encode_to_vec().as_slice()).unwrap(), prep_ev);
+        let prep_eff = PluginEffect::new(PluginEffectPayload::PrepareLaunchResult(PrepareLaunchResultEffect {
+            op_id: "prep-1".to_owned(),
+            use_override: true,
+            executable_base: LaunchPathBase::Runtime as i32,
+            executable_rel_path: "helper/loader.exe".to_owned(),
+            working_dir_base: LaunchPathBase::Runtime as i32,
+            working_dir_rel_path: "helper".to_owned(),
+            args: Vec::new(),
+            env: vec![LaunchEnvVar { name: "APP_ID".to_owned(), value: "42".to_owned(), redacted: false }],
+            runtime_writes: vec![RuntimeFileWrite {
+                rel_path: "helper/cfg.ini".to_owned(),
+                content: b"a=1\n".to_vec(),
+            }],
+            runtime_deletes: vec!["helper/old.txt".to_owned()],
+        }));
+        assert_eq!(PluginEffect::decode(prep_eff.encode_to_vec().as_slice()).unwrap(), prep_eff);
 
         // Roundtrip all 5 new E1 events and 7 new E1 effects + envelope timestamp
         let ws_ev = PluginEvent::with_timestamp(

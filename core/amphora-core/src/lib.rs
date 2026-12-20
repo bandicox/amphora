@@ -30,7 +30,8 @@ pub use plugin::runtime::{
     PluginGameInfo, PluginHttpClient, PluginHttpRequest, PluginHttpResponse, PluginKeyValue, PluginLaunchTargetInfo,
     PluginRuntimeError, PluginSecretVault, PluginSessionConfig, PluginSessionStats, PluginStatusSnapshot,
     PluginTransferWork, PluginVariantInfo, PluginWorkRunner, TranscriptReplayReport, WasmInstallOutcome,
-    WasmInstallRequest, WasmPluginRuntime, WasmPluginSession, replay_plugin_transcript,
+    WasmInstallRequest, WasmLaunchEnvVar, WasmLaunchPlan, WasmLaunchPrepareRequest, WasmPluginRuntime,
+    WasmPluginSession, replay_plugin_transcript,
 };
 pub use plugin::storage::{PluginOpRecord, PluginOpState};
 pub use recipe::{

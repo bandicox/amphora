@@ -637,7 +637,8 @@ impl ItchPluginState {
             | PluginEventPayload::WsMessage(_)
             | PluginEventPayload::WsClosed(_)
             | PluginEventPayload::TimerFired(_)
-            | PluginEventPayload::SecretValue(_) => {}
+            | PluginEventPayload::SecretValue(_)
+            | PluginEventPayload::PrepareLaunch(_) => {}
         }
         PluginEffectBatch { effects }
     }
@@ -1186,6 +1187,10 @@ impl ItchPluginState {
                     format: format as i32,
                     strip_components: 0,
                     target_filename: active.upload.filename.clone(),
+                    target_runtime_dir: false,
+                    target_subdir: String::new(),
+                    extract_prefix: String::new(),
+                    extract_allowlist: Vec::new(),
                 })));
             }
         }

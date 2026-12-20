@@ -1709,3 +1709,198 @@ fn carbon_audit_forbidden_headers_case_launch_and_more_batches_idle_guard() {
     assert_eq!(out_case.launch_targets[0].exe_rel_path.to_ascii_lowercase(), "bin/game.exe");
     assert!(out_case.launch_targets[0].working_dir_rel.as_deref().is_some_and(|w| w.eq_ignore_ascii_case("bin")));
 }
+
+#[test]
+fn package_bundle_prepare_launch_pe_arch_and_runtime_writes_work_safely() {
+    use amphora_plugin_proto::{
+        ArchiveFormatKind, LaunchEnvVar, LaunchPathBase, PluginEffect, PluginEffectBatch, PluginEffectPayload,
+        PrepareLaunchResultEffect, RunArchiveJobEffect, RuntimeFileWrite,
+    };
+    use prost::Message;
+
+    use crate::plugin::runtime::WasmLaunchPrepareRequest;
+
+    let (sk, pk_hex) = test_signing_key(0x91);
+    let tmp = TempDir::new().unwrap();
+    let rt = WasmPluginRuntime::new(tmp.path().to_string_lossy().into_owned(), false);
+
+    // Build a tiny ZIP archive simulating a runtime helper pack with extract_prefix + extract_allowlist.
+    let mut rt_zip = Vec::new();
+    {
+        let mut cur = Cursor::new(&mut rt_zip);
+        let mut zw = zip::ZipWriter::new(&mut cur);
+        zw.start_file("release/pack/loader_x64.exe", SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"MZ-loader64").unwrap();
+        zw.start_file("release/pack/ignored.txt", SimpleFileOptions::default()).unwrap();
+        zw.write_all(b"should-not-extract").unwrap();
+        zw.finish().unwrap();
+    }
+    let rt_zip_sha = sha256_hex(&rt_zip);
+
+    let turn_archive = PluginEffectBatch {
+        effects: vec![PluginEffect::new(PluginEffectPayload::RunArchiveJob(RunArchiveJobEffect {
+            op_id: "prep-test".to_owned(),
+            url: "https://cdn.example.test/runtime.zip".to_owned(),
+            expected_size: rt_zip.len() as u64,
+            max_download_bytes: rt_zip.len() as u64,
+            md5_hex: String::new(),
+            sha256_hex: rt_zip_sha,
+            format: ArchiveFormatKind::Zip as i32,
+            strip_components: 0,
+            target_filename: String::new(),
+            target_runtime_dir: true,
+            target_subdir: "helper".to_owned(),
+            extract_prefix: "release/pack/".to_owned(),
+            extract_allowlist: vec!["loader_x64.exe".to_owned()],
+        }))],
+    }
+    .encode_to_vec();
+
+    let turn_plan = PluginEffectBatch {
+        effects: vec![PluginEffect::new(PluginEffectPayload::PrepareLaunchResult(PrepareLaunchResultEffect {
+            op_id: "prep-test".to_owned(),
+            use_override: true,
+            executable_base: LaunchPathBase::Runtime as i32,
+            executable_rel_path: "helper/loader_x64.exe".to_owned(),
+            working_dir_base: LaunchPathBase::Runtime as i32,
+            working_dir_rel_path: "helper".to_owned(),
+            args: vec!["-safe".to_owned()],
+            env: vec![
+                LaunchEnvVar { name: "GAME_APP_ID".to_owned(), value: "588430".to_owned(), redacted: false },
+                // Protected engine keys must be silently dropped by amphora-core!
+                LaunchEnvVar { name: "LD_PRELOAD".to_owned(), value: "/evil.so".to_owned(), redacted: false },
+                LaunchEnvVar { name: "WINEPREFIX".to_owned(), value: "/evil".to_owned(), redacted: false },
+            ],
+            runtime_writes: vec![RuntimeFileWrite {
+                rel_path: "helper/cfg/settings.ini".to_owned(),
+                content: b"[main]\nid=588430\n".to_vec(),
+            }],
+            runtime_deletes: vec!["helper/stale.txt".to_owned()],
+        }))],
+    }
+    .encode_to_vec();
+
+    let wasm = wasm_emit_scripted_turns(&[Vec::new(), turn_archive, turn_plan]);
+    let mut m = make_itch_manifest(&pk_hex, &wasm);
+    m.plugin_id = "org.test.preplaunch".to_owned();
+    m.allowed_domains = vec!["cdn.example.test".to_owned()];
+    m.secret_domains = Vec::new();
+    m.secret_slots = Vec::new();
+    m.capabilities.push("launch_prepare".to_owned());
+    let (mj, ms) = sign_manifest(&sk, &m);
+
+    // Build a single-file .apkg ZIP bundle and verify inspect_package_bundle + install_package_bundle!
+    let mut apkg = Vec::new();
+    {
+        let mut cur = Cursor::new(&mut apkg);
+        let mut zw = zip::ZipWriter::new(&mut cur);
+        zw.start_file("manifest.json", SimpleFileOptions::default()).unwrap();
+        zw.write_all(mj.as_bytes()).unwrap();
+        zw.start_file("manifest.sig", SimpleFileOptions::default()).unwrap();
+        zw.write_all(ms.as_bytes()).unwrap();
+        zw.start_file("plugin.wasm", SimpleFileOptions::default()).unwrap();
+        zw.write_all(&wasm).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let inspected = rt.inspect_package_bundle(apkg.clone()).unwrap();
+    assert_eq!(inspected.plugin_id, "org.test.preplaunch");
+    assert!(rt.list_installed().unwrap().is_empty(), "inspect must not modify disk");
+    let installed = rt.install_package_bundle(apkg, vec![pk_hex]).unwrap();
+    assert_eq!(installed.plugin_id, "org.test.preplaunch");
+
+    // Prepare dummy game_dir with valid 64-bit PE header + stale file in runtime_dir.
+    let game_dir = tmp.path().join("game");
+    let runtime_dir = tmp.path().join("runtime");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::create_dir_all(runtime_dir.join("helper")).unwrap();
+    std::fs::write(runtime_dir.join("helper/stale.txt"), b"old").unwrap();
+    let mut fake_pe64 = vec![0u8; 128];
+    fake_pe64[0..2].copy_from_slice(b"MZ");
+    fake_pe64[60..64].copy_from_slice(&64u32.to_le_bytes());
+    fake_pe64[64..68].copy_from_slice(b"PE\0\0");
+    fake_pe64[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+    std::fs::write(game_dir.join("Game.exe"), &fake_pe64).unwrap();
+
+    struct ZipFetcher(Vec<u8>);
+    impl ByteFetcher for ZipFetcher {
+        fn fetch(
+            &self,
+            _: FetchRequest,
+            sink: Arc<TransferStreamSink>,
+            _: Arc<CancelToken>,
+        ) -> Result<(), TransferError> {
+            sink.on_response(200, Some(self.0.len() as u64), None, None)?;
+            sink.write(self.0.clone())
+        }
+    }
+    struct AllowedHttp;
+    impl PluginHttpClient for AllowedHttp {
+        fn send(&self, req: PluginHttpRequest, _: Arc<CancelToken>) -> Result<PluginHttpResponse, PluginRuntimeError> {
+            assert!(req.secret_header_names.is_empty());
+            Ok(PluginHttpResponse { status: 200, headers: Vec::new(), body: b"PNG!".to_vec(), error: None })
+        }
+    }
+    struct NoopObs;
+    impl TransferObserver for NoopObs {
+        fn on_progress(&self, _: TransferProgress) {}
+        fn on_source_auth_expired(&self, _: String) -> Option<TransferSource> {
+            None
+        }
+    }
+
+    let sess = rt
+        .open_session(
+            PluginSessionConfig {
+                plugin_id: "org.test.preplaunch".to_owned(),
+                locale: "en-US".to_owned(),
+                api_base_override: None,
+                record_transcript: false,
+            },
+            Box::new(AllowedHttp),
+            Box::new(InMemoryVault::default()),
+            Box::new(ZipFetcher(rt_zip)),
+            Box::new(TestWorkRunner),
+        )
+        .unwrap();
+
+    // Verify fetch_allowed_url enforces allowedDomains and succeeds on allowed host.
+    let img =
+        sess.fetch_allowed_url("https://cdn.example.test/cover.jpg".to_owned(), 1024, CancelToken::new()).unwrap();
+    assert_eq!(img, b"PNG!");
+    let bad_img =
+        sess.fetch_allowed_url("https://evil.invalid/x.jpg".to_owned(), 1024, CancelToken::new()).unwrap_err();
+    assert!(matches!(bad_img, PluginRuntimeError::PermissionDenied { .. }));
+
+    let plan = sess
+        .prepare_launch(
+            WasmLaunchPrepareRequest {
+                op_id: Some("prep-test".to_owned()),
+                source_game_id: "588430".to_owned(),
+                variant_id: "public".to_owned(),
+                build_token: "b:1".to_owned(),
+                exe_rel_path: "Game.exe".to_owned(),
+                working_dir_rel: None,
+                game_dir: game_dir.to_string_lossy().into_owned(),
+                game_dos_dir: "Z:\\game".to_owned(),
+                runtime_dir: runtime_dir.to_string_lossy().into_owned(),
+                runtime_dos_dir: "Z:\\rt".to_owned(),
+                locale: "en-US".to_owned(),
+                limits: TransferLimits::default(),
+            },
+            Box::new(NoopObs),
+            CancelToken::new(),
+        )
+        .unwrap()
+        .expect("prepare_launch must return plan");
+
+    assert!(plan.executable_path.ends_with("helper/loader_x64.exe"));
+    assert!(plan.working_dir.ends_with("helper"));
+    assert_eq!(plan.args, vec!["-safe"]);
+    assert_eq!(plan.env.len(), 1, "LD_PRELOAD and WINEPREFIX must be filtered out");
+    assert_eq!(plan.env[0].name, "GAME_APP_ID");
+    assert_eq!(plan.env[0].value, "588430");
+    assert_eq!(std::fs::read(runtime_dir.join("helper/cfg/settings.ini")).unwrap(), b"[main]\nid=588430\n");
+    assert!(!runtime_dir.join("helper/stale.txt").exists(), "runtime_deletes must remove stale file");
+    assert!(!runtime_dir.join("helper/ignored.txt").exists(), "extract_allowlist must exclude unlisted entries");
+}

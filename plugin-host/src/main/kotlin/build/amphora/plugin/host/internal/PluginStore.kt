@@ -45,6 +45,10 @@ internal data class InstallRecord(
     /** True while `startInstall` has been persisted locally but has not yet committed a plugin `installId`. */
     val pendingStart: Boolean = false,
     val allowMetered: Boolean = false,
+    /** Optional catalog-reported app id carried into `library.add` on completion. */
+    val steamAppId: Long = 0L,
+    /** True when a Wasm install was explicitly paused by the user. */
+    val paused: Boolean = false,
 )
 
 @Serializable

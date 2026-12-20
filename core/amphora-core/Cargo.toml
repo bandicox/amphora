@@ -23,6 +23,7 @@ prost.workspace = true
 ruzstd = { version = "0.9.1", default-features = false, features = ["std", "hash"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
+sevenz-rust2 = { version = "0.28.0", default-features = false }
 sha1 = "0.11.0"
 sha2 = "0.11.3"
 tar = { version = "=0.4.46", default-features = false }

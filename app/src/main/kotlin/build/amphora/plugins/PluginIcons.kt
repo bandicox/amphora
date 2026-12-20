@@ -46,6 +46,7 @@ internal object PluginIcons {
      * stock `sym_def_app_icon` robot), so callers fall back to a monogram.
      */
     suspend fun load(context: Context, packageName: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (packageName.startsWith("wasm:")) return@withContext null
         val pm = context.packageManager
         val info = try {
             pm.getPackageInfo(packageName, 0)

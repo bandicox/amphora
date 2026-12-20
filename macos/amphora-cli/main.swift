@@ -38,6 +38,7 @@ struct AmphoraCli {
         Sandboxed Wasm plugin commands:
           plugin list --data-dir <dir>
           plugin install --data-dir <dir> --manifest <manifest.json> --sig <hex|file> --wasm <plugin.wasm> [--trust-key <hex>]
+          plugin install-bundle --data-dir <dir> --bundle <plugin.apkg> [--trust-key <hex>]
           plugin remove --data-dir <dir> <plugin-id>
           plugin status --data-dir <dir> <plugin-id> [--locale <tag>]
           plugin games --data-dir <dir> <plugin-id> [--locale <tag>] [--page-token <tok>] [--page-size <n>]
@@ -45,6 +46,7 @@ struct AmphoraCli {
           plugin search --data-dir <dir> <plugin-id> <query> [--locale <tag>] [--page-token <tok>] [--page-size <n>]
           plugin detail --data-dir <dir> <plugin-id> <source-game-id> [--locale <tag>] [--record-transcript <path>]
           plugin install-game --data-dir <dir> <plugin-id> <source-game-id> --game-dir <dir> [--part-dir <dir>] [--variant <id>] [--op-id <id>] [--concurrency <n>] [--locale <tag>] [--record-transcript <path>]
+          plugin prepare-launch --data-dir <dir> <plugin-id> <source-game-id> --game-dir <dir> --exe <rel-path> [--runtime-dir <dir>] [--variant <id>] [--locale <tag>]
           plugin replay --wasm <plugin.wasm> --transcript <transcript.json>
         """
     }
@@ -65,6 +67,7 @@ struct AmphoraCli {
         var exeSha256 = ""
         var steamAppId: UInt64?
         var manifestPath: String?
+        var bundlePath: String?
         var sigHex: String?
         var wasmPath: String?
         var transcriptPath: String?
@@ -75,6 +78,8 @@ struct AmphoraCli {
         var pageSize: UInt32 = 25
         var gameDirPath: String?
         var partDirPath: String?
+        var runtimeDirPath: String?
+        var exeRelPath: String?
         var variantId = ""
         var opIdOverride: String?
         var apiBaseOverride: String?
@@ -129,10 +134,16 @@ struct AmphoraCli {
                 steamAppId = parsed
             case "--manifest":
                 manifestPath = try requireValue("--manifest")
+            case "--bundle":
+                bundlePath = try requireValue("--bundle")
             case "--sig":
                 sigHex = try requireValue("--sig")
             case "--wasm":
                 wasmPath = try requireValue("--wasm")
+            case "--runtime-dir":
+                runtimeDirPath = try requireValue("--runtime-dir")
+            case "--exe":
+                exeRelPath = try requireValue("--exe")
             case "--transcript":
                 transcriptPath = try requireValue("--transcript")
             case "--record-transcript":
@@ -182,6 +193,7 @@ struct AmphoraCli {
                 positionals: positionals,
                 dataDirPath: dataDirPath,
                 manifestPath: manifestPath,
+                bundlePath: bundlePath,
                 sigHex: sigHex,
                 wasmPath: wasmPath,
                 transcriptPath: transcriptPath,
@@ -192,6 +204,8 @@ struct AmphoraCli {
                 pageSize: pageSize,
                 gameDirPath: gameDirPath,
                 partDirPath: partDirPath,
+                runtimeDirPath: runtimeDirPath,
+                exeRelPath: exeRelPath,
                 variantId: variantId,
                 opIdOverride: opIdOverride,
                 apiBaseOverride: apiBaseOverride,
@@ -424,6 +438,7 @@ struct AmphoraCli {
         positionals: [String],
         dataDirPath: String?,
         manifestPath: String?,
+        bundlePath: String?,
         sigHex: String?,
         wasmPath: String?,
         transcriptPath: String?,
@@ -434,6 +449,8 @@ struct AmphoraCli {
         pageSize: UInt32,
         gameDirPath: String?,
         partDirPath: String?,
+        runtimeDirPath: String?,
+        exeRelPath: String?,
         variantId: String,
         opIdOverride: String?,
         apiBaseOverride: String?,
@@ -441,7 +458,7 @@ struct AmphoraCli {
         concurrency: UInt32
     ) throws {
         guard let sub = positionals.first else {
-            throw CliError("Missing plugin subcommand (list|install|remove|status|games|feed|search|detail|install-game|replay)")
+            throw CliError("Missing plugin subcommand (list|install|install-bundle|remove|status|games|feed|search|detail|install-game|prepare-launch|replay)")
         }
         switch sub {
         case "list":
@@ -476,6 +493,72 @@ struct AmphoraCli {
                 trustedPublicKeysHex: trustKeys
             )
             print("installed=\(summary.pluginId) version=\(summary.version) wasmBytes=\(summary.wasmSize)")
+
+        case "install-bundle":
+            guard let dataDirPath, let bundlePath else {
+                throw CliError("plugin install-bundle requires --data-dir and --bundle")
+            }
+            let bundleBytes = try Data(contentsOf: URL(fileURLWithPath: bundlePath))
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
+            defer { host.close() }
+            let summary = try host.installPackageBundle(bundleZipBytes: bundleBytes, trustedPublicKeysHex: trustKeys)
+            print("installed=\(summary.pluginId) version=\(summary.version) wasmBytes=\(summary.wasmSize)")
+
+        case "prepare-launch":
+            guard let dataDirPath, let gameDirPath, let exeRelPath, positionals.count >= 3 else {
+                throw CliError("plugin prepare-launch requires --data-dir, --game-dir, --exe, <plugin-id>, and <source-game-id>")
+            }
+            let resolvedRtDir = runtimeDirPath ?? URL(fileURLWithPath: dataDirPath, isDirectory: true)
+                .appendingPathComponent("plugin-runtimes/\(positionals[1])").path
+            let gameCanon = URL(fileURLWithPath: gameDirPath, isDirectory: true).standardizedFileURL.path
+            let rtCanon = URL(fileURLWithPath: resolvedRtDir, isDirectory: true).standardizedFileURL.path
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
+            defer { host.close() }
+            let session = try host.openSession(
+                pluginId: positionals[1],
+                locale: localeTag,
+                apiBaseOverride: apiBaseOverride,
+                recordTranscript: recordTranscriptPath != nil,
+                vault: InMemoryPluginSecretVault()
+            )
+            let observer = CliTransferObserver()
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            let plan = try session.prepareLaunch(
+                req: WasmLaunchPrepareRequest(
+                    opId: opIdOverride,
+                    sourceGameId: positionals[2],
+                    variantId: variantId,
+                    buildToken: "",
+                    exeRelPath: exeRelPath,
+                    workingDirRel: nil,
+                    gameDir: gameCanon,
+                    gameDosDir: "Z:\(gameCanon.replacingOccurrences(of: "/", with: "\\"))",
+                    runtimeDir: rtCanon,
+                    runtimeDosDir: "Z:\(rtCanon.replacingOccurrences(of: "/", with: "\\"))",
+                    locale: localeTag,
+                    limits: TransferLimits(
+                        maxConcurrency: 4,
+                        maxAttempts: 4,
+                        baseBackoffMs: 400,
+                        maxBackoffMs: 5_000,
+                        maxBytesPerSec: 0,
+                        minFreeBytes: 0,
+                        availableBytes: nil
+                    )
+                ),
+                observer: observer,
+                cancel: CancelToken()
+            )
+            let elapsedMs = (DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000
+            if let plan {
+                print("prepared exe=\(plan.executablePath) cwd=\(plan.workingDir) args=\(plan.args.count) env=\(plan.env.count) elapsedMs=\(elapsedMs)")
+                for e in plan.env {
+                    print("  env\t\(e.name)=\(e.redacted ? "<redacted>" : e.value)")
+                }
+            } else {
+                print("prepared=direct elapsedMs=\(elapsedMs)")
+            }
+            try writeTranscriptIfRequested(session: session, path: recordTranscriptPath)
 
         case "remove":
             guard let dataDirPath, positionals.count >= 2 else {

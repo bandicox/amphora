@@ -1,5 +1,7 @@
 package build.amphora.plugins
 
+import android.content.ContentResolver
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import build.amphora.AppGraph
@@ -10,14 +12,23 @@ import build.amphora.plugin.PluginException
 import build.amphora.plugin.host.ActiveInstall
 import build.amphora.plugin.host.DiscoveredPlugin
 import build.amphora.plugin.host.ManagedGameRecord
+import build.amphora.plugin.host.WasmPluginBundleInfo
 import build.amphora.sdk.library.Game
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Verified `.apkg` Wasm bundle awaiting user confirmation on the trust dialog. */
+class PendingWasmBundle(val bytes: ByteArray, val info: WasmPluginBundleInfo)
 
 data class PluginsUi(
     val plugins: List<DiscoveredPlugin> = emptyList(),
@@ -35,6 +46,8 @@ data class PluginsUi(
 class PluginsViewModel(private val graph: AppGraph) : ViewModel() {
     private val host = graph.plugins
     private val refreshing = MutableStateFlow(true)
+    private val _pendingBundle = MutableStateFlow<PendingWasmBundle?>(null)
+    val pendingBundle: StateFlow<PendingWasmBundle?> = _pendingBundle.asStateFlow()
 
     val ui: StateFlow<PluginsUi> =
         combine(host.plugins, host.managedGames, graph.sdk.library.games, refreshing) { plugins, managed, games, busy ->
@@ -69,10 +82,62 @@ class PluginsViewModel(private val graph: AppGraph) : ViewModel() {
 
     fun disable(plugin: DiscoveredPlugin, removeInstalledFiles: Boolean) = graph.pluginAction(
         graph.string(
-            if (removeInstalledFiles) R.string.msg_plugin_disabled_removed else R.string.msg_plugin_disabled,
+            when {
+                plugin.isWasm && removeInstalledFiles -> R.string.msg_plugin_removed_games
+                plugin.isWasm -> R.string.msg_plugin_removed
+                removeInstalledFiles -> R.string.msg_plugin_disabled_removed
+                else -> R.string.msg_plugin_disabled
+            },
             plugin.displayName,
         ),
     ) { host.disable(plugin.packageName, removeInstalledFiles, plugin.pluginId) }
+
+    /** Reads a user-selected `.apkg` bundle (bounded to 8 MiB) and verifies its signature before prompting trust. */
+    fun inspectBundleUri(contentResolver: ContentResolver, uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val bytes =
+                    withContext(Dispatchers.IO) {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                if (out.size() + n > MAX_BUNDLE_BYTES) {
+                                    throw IOException(graph.string(R.string.plugins_bundle_too_large))
+                                }
+                                out.write(buf, 0, n)
+                            }
+                            out.toByteArray()
+                        } ?: throw IOException("Cannot read selected file")
+                    }
+                val info = host.inspectWasmBundle(bytes)
+                _pendingBundle.value = PendingWasmBundle(bytes, info)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                graph.showPluginError(e)
+            }
+        }
+    }
+
+    /** Confirms trust for [pendingBundle] and installs it pinned to its verified Ed25519 key. */
+    fun confirmInstallBundle() {
+        val pending = _pendingBundle.value ?: return
+        _pendingBundle.value = null
+        graph.pluginAction(graph.string(R.string.msg_plugin_installed, pending.info.displayName)) {
+            host.installWasmBundle(pending.bytes, pending.info.publisherPublicKeyHex)
+        }
+    }
+
+    fun dismissPendingBundle() {
+        _pendingBundle.value = null
+    }
+
+    private companion object {
+        const val MAX_BUNDLE_BYTES = 8 * 1024 * 1024
+    }
 }
 
 /**

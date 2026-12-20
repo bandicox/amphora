@@ -562,7 +562,25 @@
     <!-- Game sources (plugins, 17-PLUGIN-ARCHITECTURE) -->
     <string name="plugins_subtitle">Each store is a plugin app that brings its catalog and downloads. Sign-in happens inside the plugin; Amphora never sees your account.</string>
     <string name="plugins_empty_title">No plugins installed</string>
-    <string name="plugins_empty_detail">Install a game source plugin APK, then tap Refresh. Plugins stay disabled until you enable them here.</string>
+    <string name="plugins_empty_detail">Install a .apkg plugin bundle or a game source plugin APK, then tap Refresh.</string>
+    <string name="plugins_btn_install_bundle">Install .apkg</string>
+    <string name="plugins_bundle_title">Install %1$s?</string>
+    <string name="plugins_bundle_body">Runs inside a WebAssembly sandbox with no filesystem or account access outside the permissions below. Verify the publisher key before continuing.</string>
+    <string name="plugins_bundle_key">Publisher key · Ed25519</string>
+    <string name="plugins_bundle_domains">Allowed network domains</string>
+    <string name="plugins_bundle_secret_read_title">Requests direct secret read</string>
+    <string name="plugins_bundle_secret_read_detail">This plugin can read stored credentials directly inside its sandbox instead of relying on host header injection.</string>
+    <string name="plugins_bundle_key_mismatch_title">Publisher key does not match installed plugin</string>
+    <string name="plugins_bundle_key_mismatch_detail">Remove the currently installed plugin first if you intend to replace it with a bundle signed by a different publisher.</string>
+    <string name="plugins_bundle_too_large">Plugin bundle exceeds the 8 MiB limit</string>
+    <string name="kv_version">Version</string>
+    <string name="kv_domains">Domains</string>
+    <string name="btn_trust_install">Trust &amp; Install</string>
+    <string name="plugins_remove_title">Remove %1$s?</string>
+    <string name="plugins_remove_body">Its unfinished installs are cancelled and the plugin bundle and cached runtime files are deleted.</string>
+    <string name="msg_plugin_installed">Installed %1$s</string>
+    <string name="msg_plugin_removed">Removed %1$s; its games stay in the Library</string>
+    <string name="msg_plugin_removed_games">Removed %1$s and deleted its games</string>
     <string name="plugins_security_note">Only enable plugins whose developer you trust: the games they install run with Amphora\'s permissions. A plugin whose signing certificate changes is disabled until you confirm it again.</string>
     <string name="kv_plugin_id">Plugin ID</string>
     <string name="kv_homepage">Homepage</string>

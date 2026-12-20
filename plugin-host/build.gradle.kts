@@ -16,5 +16,8 @@ dependencies {
     api(project(":sdk"))
     api(project(":plugin-api"))
     api(libs.kotlinx.coroutines.android)
+    implementation(project(":core"))
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
+    testRuntimeOnly(project(path = ":core", configuration = "hostNative"))
 }

@@ -1,6 +1,5 @@
 package build.amphora.plugins
 
-import android.os.ParcelFileDescriptor
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -533,11 +532,7 @@ private fun rememberInstallCover(install: ActiveInstall): ImageBitmap? {
 }
 
 private suspend fun AppGraph.fetchStoreCover(pluginId: String, sourceGameId: String): ByteArray? = try {
-    plugins.connect(pluginId)?.openArtwork(sourceGameId, ArtworkKind.COVER)?.let { pfd ->
-        withContext(Dispatchers.IO) {
-            ParcelFileDescriptor.AutoCloseInputStream(pfd).use(PluginArtworkCache::readBounded)
-        }
-    }
+    plugins.connect(pluginId)?.fetchArtworkBytes(sourceGameId, ArtworkKind.COVER)
 } catch (e: CancellationException) {
     throw e
 } catch (_: PluginException) {

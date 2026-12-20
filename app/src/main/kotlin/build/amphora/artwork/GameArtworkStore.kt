@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.util.LruCache
 import androidx.compose.ui.graphics.Color
@@ -608,11 +607,7 @@ internal class GameArtworkStore(
         sourceGameId: String,
         kind: String,
     ): ByteArray? = try {
-        session.openArtwork(sourceGameId, kind)?.let { pfd ->
-            withContext(Dispatchers.IO) {
-                ParcelFileDescriptor.AutoCloseInputStream(pfd).use(PluginArtworkCache::readBounded)
-            }
-        }?.takeIf(::isDecodable)
+        session.fetchArtworkBytes(sourceGameId, kind)?.takeIf(::isDecodable)
     } catch (e: CancellationException) {
         throw e
     } catch (_: PluginException) {

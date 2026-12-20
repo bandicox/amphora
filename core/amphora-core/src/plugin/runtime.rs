@@ -3,30 +3,33 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use amphora_plugin_proto::{
     ArchiveFormatKind, AuthSubmittedEvent, CancelOperationEvent, ErrorCode, GetGameEvent, HOST_PROTOCOL_VERSION,
-    InitEvent, InstalledFile, KeyValue, KvValueEvent, ListFeedGamesEvent, ListGamesEvent, PluginEffectBatch,
-    PluginEffectPayload, PluginEvent, PluginEventPayload, PluginGame, PluginLaunchTarget, RunArchiveJobEffect,
-    RunTransferJobEffect, SearchGamesEvent, SecretStatusEvent, SecretValueEvent, SignOutEvent, SourceAuthExpiredEvent,
-    StartAuthEvent, StartInstallEvent, TransferDoneEvent,
+    InitEvent, InstalledFile, KeyValue, KvValueEvent, LaunchPathBase, ListFeedGamesEvent, ListGamesEvent,
+    PluginEffectBatch, PluginEffectPayload, PluginEvent, PluginEventPayload, PluginGame, PluginLaunchTarget,
+    PrepareLaunchEvent, PrepareLaunchResultEffect, RunArchiveJobEffect, RunTransferJobEffect, SearchGamesEvent,
+    SecretStatusEvent, SecretValueEvent, SignOutEvent, SourceAuthExpiredEvent, StartAuthEvent, StartInstallEvent,
+    TransferDoneEvent,
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
 
-use crate::archive::{CancelToken, normalize_rel_path};
+use crate::archive::{CancelToken, create_real_dirs_ci_no_symlinks, normalize_rel_path};
 use crate::crypto::{decode_hex, hex_encode, is_valid_sha256_hex};
 use crate::plugin::manifest::{
     DEFAULT_PLUGIN_FUEL_PER_CALL, DEFAULT_PLUGIN_MEMORY_BYTES, MAX_PLUGIN_FUEL_PER_CALL, MAX_PLUGIN_MEMORY_BYTES,
-    MIN_PLUGIN_MEMORY_BYTES, PluginPackageManifest, is_strict_loopback_host, is_valid_plugin_id, parse_url_parts,
-    validate_plugin_url, validate_secret_domain,
+    MAX_WASM_MODULE_BYTES, MIN_PLUGIN_MEMORY_BYTES, PluginPackageManifest, is_strict_loopback_host, is_valid_plugin_id,
+    parse_url_parts, validate_plugin_url, validate_secret_domain,
 };
 use crate::plugin::sandbox::{WasmPluginInstance, validate_wasm_module};
 use crate::plugin::storage::{PluginOpRecord, PluginOpState, PluginStorage, ScopedKvStore};
-use crate::transfer::archive_job::run_archive_job_internal;
+use crate::transfer::archive_job::{ArchiveExtractFilter, run_archive_job_with_filter};
 use crate::transfer::chunk_job::TransferSession;
 use crate::transfer::model::{
     ArchiveFormat, ArchiveJobSpec, ByteFetcher, DigestAlgorithm, FetchRequest, FileItemSpec, HeaderPair, PieceCheck,
@@ -52,6 +55,18 @@ const MIN_ARCHIVE_EXTRACT_HEADROOM: u64 = 256 * 1024 * 1024; // 256 MiB floor wh
 const DEFAULT_HTTP_TIMEOUT_MS: u32 = 8_000;
 const MAX_HTTP_TIMEOUT_MS: u32 = 60_000;
 const MAX_OP_ID_LEN: usize = 128;
+const MAX_PACKAGE_BUNDLE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PACKAGE_BUNDLE_ENTRIES: usize = 64;
+const MAX_MANIFEST_JSON_BYTES: usize = 128 * 1024;
+const MAX_RUNTIME_WRITES: usize = 32;
+const MAX_RUNTIME_WRITE_TOTAL_BYTES: usize = 256 * 1024;
+const MAX_LAUNCH_ARGS: usize = 128;
+const MAX_LAUNCH_ARG_LEN: usize = 4_096;
+const MAX_LAUNCH_ENV_ENTRIES: usize = 64;
+const MAX_LAUNCH_ENV_VALUE_LEN: usize = 32 * 1024;
+const MAX_ALLOWED_FETCH_BYTES: u32 = 8 * 1024 * 1024;
+
+static RUNTIME_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum PluginRuntimeError {
@@ -287,6 +302,37 @@ pub struct WasmInstallOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WasmLaunchPrepareRequest {
+    pub op_id: Option<String>,
+    pub source_game_id: String,
+    pub variant_id: String,
+    pub build_token: String,
+    pub exe_rel_path: String,
+    pub working_dir_rel: Option<String>,
+    pub game_dir: String,
+    pub game_dos_dir: String,
+    pub runtime_dir: String,
+    pub runtime_dos_dir: String,
+    pub locale: String,
+    pub limits: TransferLimits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WasmLaunchEnvVar {
+    pub name: String,
+    pub value: String,
+    pub redacted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WasmLaunchPlan {
+    pub executable_path: String,
+    pub working_dir: String,
+    pub args: Vec<String>,
+    pub env: Vec<WasmLaunchEnvVar>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PluginSessionStats {
     pub calls: u64,
     pub total_fuel_used: u64,
@@ -426,6 +472,29 @@ impl WasmPluginRuntime {
         }
         storage.write_package(&manifest, &manifest_json, &signature_hex, &wasm_bytes)?;
         Ok(InstalledPluginSummary::from(&manifest))
+    }
+
+    /// Inspects and cryptographically verifies a single-file `.apkg` ZIP bundle
+    /// (`manifest.json`, `manifest.sig`, `plugin.wasm`) without modifying disk, so
+    /// hosts can display publisher key, allowed domains, and permissions before installation.
+    pub fn inspect_package_bundle(
+        &self,
+        bundle_zip_bytes: Vec<u8>,
+    ) -> Result<InstalledPluginSummary, PluginRuntimeError> {
+        let (manifest_json, sig_hex, wasm_bytes) = parse_package_bundle_zip(&bundle_zip_bytes)?;
+        let manifest = PluginPackageManifest::parse_and_verify(&manifest_json, &sig_hex, &wasm_bytes, &[])?;
+        validate_wasm_module(&wasm_bytes, manifest.max_memory_bytes)?;
+        Ok(InstalledPluginSummary::from(&manifest))
+    }
+
+    /// Verifies and atomically installs a single-file `.apkg` ZIP bundle.
+    pub fn install_package_bundle(
+        &self,
+        bundle_zip_bytes: Vec<u8>,
+        trusted_public_keys_hex: Vec<String>,
+    ) -> Result<InstalledPluginSummary, PluginRuntimeError> {
+        let (manifest_json, sig_hex, wasm_bytes) = parse_package_bundle_zip(&bundle_zip_bytes)?;
+        self.install_package(manifest_json, sig_hex, wasm_bytes, trusted_public_keys_hex)
     }
 
     pub fn list_installed(&self) -> Result<Vec<InstalledPluginSummary>, PluginRuntimeError> {
@@ -608,6 +677,7 @@ enum OpResult {
     CatalogPage(PluginCatalogPage),
     GameDetail(Option<PluginGameInfo>),
     InstallComplete(WasmInstallOutcome),
+    PrepareLaunch(Option<WasmLaunchPlan>),
     OpComplete,
 }
 
@@ -653,7 +723,7 @@ impl WasmPluginSession {
         self.core.ensure_healthy_instance(&cancel)?;
         let op_id = self.core.next_op_id("auth");
         let ev = make_event(PluginEventPayload::StartAuth(StartAuthEvent { op_id: op_id.clone() }));
-        match self.core.drive_operation(&op_id, ev, None, &cancel)? {
+        match self.core.drive_operation(&op_id, ev, OpContext::None, &cancel)? {
             OpResult::AuthPrompt(prompt) => Ok(prompt),
             _ => Err(PluginRuntimeError::ProtocolError { reason: "StartAuth did not yield PromptAuth".to_owned() }),
         }
@@ -709,7 +779,7 @@ impl WasmPluginSession {
             cancelled,
         }));
 
-        let res = self.core.drive_operation(&op_id, ev, None, &cancel);
+        let res = self.core.drive_operation(&op_id, ev, OpContext::None, &cancel);
         match res {
             Ok(OpResult::OpComplete | OpResult::Idle) => Ok(self.status()),
             Ok(_) => {
@@ -728,7 +798,7 @@ impl WasmPluginSession {
         self.core.ensure_healthy_instance(&cancel)?;
         let op_id = self.core.next_op_id("signout");
         let ev = make_event(PluginEventPayload::SignOut(SignOutEvent { op_id: op_id.clone() }));
-        let _ = self.core.drive_operation(&op_id, ev, None, &cancel)?;
+        let _ = self.core.drive_operation(&op_id, ev, OpContext::None, &cancel)?;
         Ok(self.status())
     }
 
@@ -746,7 +816,7 @@ impl WasmPluginSession {
             page_token: page_token.unwrap_or_default(),
             page_size: page_size.clamp(1, 100),
         }));
-        match self.core.drive_operation(&op_id, ev, None, &cancel)? {
+        match self.core.drive_operation(&op_id, ev, OpContext::None, &cancel)? {
             OpResult::CatalogPage(page) => Ok(page),
             _ => Err(PluginRuntimeError::ProtocolError { reason: "ListGames did not yield CatalogPage".to_owned() }),
         }
@@ -768,7 +838,7 @@ impl WasmPluginSession {
             page_token: page_token.unwrap_or_default(),
             page_size: page_size.clamp(1, 100),
         }));
-        match self.core.drive_operation(&op_id, ev, None, &cancel)? {
+        match self.core.drive_operation(&op_id, ev, OpContext::None, &cancel)? {
             OpResult::CatalogPage(page) => Ok(page),
             _ => Err(PluginRuntimeError::ProtocolError { reason: "SearchGames did not yield CatalogPage".to_owned() }),
         }
@@ -790,7 +860,7 @@ impl WasmPluginSession {
             page_token: page_token.unwrap_or_default(),
             page_size: page_size.clamp(1, 100),
         }));
-        match self.core.drive_operation(&op_id, ev, None, &cancel)? {
+        match self.core.drive_operation(&op_id, ev, OpContext::None, &cancel)? {
             OpResult::CatalogPage(page) => Ok(page),
             _ => {
                 Err(PluginRuntimeError::ProtocolError { reason: "ListFeedGames did not yield CatalogPage".to_owned() })
@@ -807,7 +877,7 @@ impl WasmPluginSession {
         self.core.ensure_healthy_instance(&cancel)?;
         let op_id = self.core.next_op_id("game");
         let ev = make_event(PluginEventPayload::GetGame(GetGameEvent { op_id: op_id.clone(), source_game_id }));
-        match self.core.drive_operation(&op_id, ev, None, &cancel)? {
+        match self.core.drive_operation(&op_id, ev, OpContext::None, &cancel)? {
             OpResult::GameDetail(game) => Ok(game),
             _ => Err(PluginRuntimeError::ProtocolError { reason: "GetGame did not yield GameDetail".to_owned() }),
         }
@@ -889,7 +959,7 @@ impl WasmPluginSession {
             pending_transfer: None,
         };
 
-        let result = self.core.drive_operation(&op_id, ev, Some(install_ctx), &cancel);
+        let result = self.core.drive_operation(&op_id, ev, OpContext::Install(Box::new(install_ctx)), &cancel);
         let cleanup_ephemeral = || {
             if auto_op_id {
                 for part in &created_parts {
@@ -923,6 +993,121 @@ impl WasmPluginSession {
                 let _ = storage.remove_op(&op_id);
                 Err(err)
             }
+        }
+    }
+
+    /// Fetches a read-only asset (such as game cover artwork) strictly within this plugin's
+    /// signed `allowed_domains` without attaching any vault secrets.
+    pub fn fetch_allowed_url(
+        &self,
+        url: String,
+        max_bytes: u32,
+        cancel: Arc<CancelToken>,
+    ) -> Result<Vec<u8>, PluginRuntimeError> {
+        validate_plugin_url(&url, &self.core.manifest, self.core.allow_loopback_test)?;
+        let cap = max_bytes.clamp(1, MAX_ALLOWED_FETCH_BYTES) as usize;
+        let host_req = PluginHttpRequest {
+            method: "GET".to_owned(),
+            url,
+            headers: Vec::new(),
+            body: Vec::new(),
+            follow_redirects: true,
+            timeout_ms: DEFAULT_HTTP_TIMEOUT_MS,
+            allowed_domains: self.core.manifest.allowed_domains.clone(),
+            secret_domains: Vec::new(),
+            secret_header_names: Vec::new(),
+            allow_loopback_test: self.core.allow_loopback_test,
+        };
+        let resp = self.core.http.send(host_req, cancel)?;
+        if resp.status != 200 || resp.error.is_some() {
+            return Err(PluginRuntimeError::TransferFailed {
+                reason: format!("HTTP {} {}", resp.status, resp.error.unwrap_or_default()),
+            });
+        }
+        if resp.body.len() > cap {
+            return Err(PluginRuntimeError::ProtocolError {
+                reason: format!("fetched asset {} exceeds {cap} B limit", resp.body.len()),
+            });
+        }
+        Ok(resp.body)
+    }
+
+    /// Invokes the plugin's `PrepareLaunch` hook (when `CAP_LAUNCH_PREPARE` is declared)
+    /// to optionally provision runtime helpers into `runtime_dir` and return a validated launch plan.
+    pub fn prepare_launch(
+        &self,
+        req: WasmLaunchPrepareRequest,
+        observer: Box<dyn TransferObserver>,
+        cancel: Arc<CancelToken>,
+    ) -> Result<Option<WasmLaunchPlan>, PluginRuntimeError> {
+        let _op_guard = self.core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.core.ensure_healthy_instance(&cancel)?;
+
+        let game_dir = PathBuf::from(&req.game_dir);
+        let runtime_dir = PathBuf::from(&req.runtime_dir);
+        fs::create_dir_all(&runtime_dir)?;
+        if fs::symlink_metadata(&game_dir)?.file_type().is_symlink() {
+            return Err(PluginRuntimeError::PermissionDenied { reason: "game_dir must not be a symlink".to_owned() });
+        }
+        if fs::symlink_metadata(&runtime_dir)?.file_type().is_symlink() {
+            return Err(PluginRuntimeError::PermissionDenied {
+                reason: "runtime_dir must not be a symlink".to_owned(),
+            });
+        }
+
+        let clean_exe = normalize_rel_path(req.exe_rel_path.replace('\\', "/").as_bytes(), false).map_err(|e| {
+            PluginRuntimeError::ProtocolError { reason: format!("invalid prepare_launch exe_rel_path: {e}") }
+        })?;
+        let exe_pe_arch =
+            resolve_rel_path_ci_no_symlink(&game_dir, &clean_exe).map(|(p, _)| probe_pe_arch(&p)).unwrap_or(0);
+        let runtime_files = scan_installed_files(&runtime_dir)?;
+
+        let clean_work = match req.working_dir_rel {
+            Some(ref w) if !w.trim().is_empty() => normalize_rel_path(w.trim().replace('\\', "/").as_bytes(), true)
+                .map_err(|e| PluginRuntimeError::ProtocolError { reason: format!("invalid working_dir_rel: {e}") })?,
+            _ => String::new(),
+        };
+        let op_id = match req.op_id {
+            Some(ref id) if !id.trim().is_empty() => id.trim().to_owned(),
+            _ => self.core.next_op_id("prep"),
+        };
+        let ev = make_event(PluginEventPayload::PrepareLaunch(PrepareLaunchEvent {
+            op_id: op_id.clone(),
+            source_game_id: req.source_game_id,
+            variant_id: req.variant_id,
+            build_token: req.build_token,
+            exe_rel_path: clean_exe,
+            working_dir_rel: clean_work,
+            game_dos_dir: req.game_dos_dir,
+            runtime_dos_dir: req.runtime_dos_dir,
+            locale: req.locale,
+            exe_pe_arch,
+            runtime_files,
+        }));
+
+        let part_dir = runtime_dir.join(".amphora-part");
+        let mut created_parts = Vec::new();
+        let prep_ctx = PrepareLaunchContext {
+            game_dir,
+            runtime_dir: runtime_dir.clone(),
+            part_dir: part_dir.clone(),
+            limits: req.limits,
+            observer: Arc::from(observer),
+            job_seq: 0,
+            created_parts: &mut created_parts,
+        };
+        let res = self.core.drive_operation(&op_id, ev, OpContext::PrepareLaunch(prep_ctx), &cancel);
+        for p in &created_parts {
+            let _ = fs::remove_file(p);
+        }
+        let _ = fs::remove_dir(&part_dir);
+
+        match res? {
+            OpResult::PrepareLaunch(plan) => Ok(plan),
+            OpResult::Idle | OpResult::OpComplete => Ok(None),
+            _ => Err(PluginRuntimeError::ProtocolError {
+                reason: "PrepareLaunch ended with unexpected result".to_owned(),
+            }),
         }
     }
 }
@@ -1008,6 +1193,35 @@ struct InstallContext<'a> {
     pending_transfer: Option<PendingTransferBatch>,
 }
 
+struct PrepareLaunchContext<'a> {
+    game_dir: PathBuf,
+    runtime_dir: PathBuf,
+    part_dir: PathBuf,
+    limits: TransferLimits,
+    observer: Arc<dyn TransferObserver>,
+    job_seq: u32,
+    created_parts: &'a mut Vec<PathBuf>,
+}
+
+enum OpContext<'a> {
+    None,
+    Install(Box<InstallContext<'a>>),
+    PrepareLaunch(PrepareLaunchContext<'a>),
+}
+
+impl OpContext<'_> {
+    fn has_pending_transfer(&self) -> bool {
+        matches!(self, Self::Install(ctx) if ctx.pending_transfer.is_some())
+    }
+
+    fn pending_transfer_op_id(&self) -> Option<String> {
+        match self {
+            Self::Install(ctx) => ctx.pending_transfer.as_ref().map(|p| p.op_id.clone()),
+            _ => None,
+        }
+    }
+}
+
 impl SessionCore {
     fn next_op_id(&self, prefix: &str) -> String {
         let mut g = self.op_seq.lock().unwrap_or_else(|e| e.into_inner());
@@ -1083,7 +1297,7 @@ impl SessionCore {
         initial: PluginEvent,
         cancel: &Arc<CancelToken>,
     ) -> Result<(), PluginRuntimeError> {
-        let _ = self.drive_operation("", initial, None, cancel)?;
+        let _ = self.drive_operation("", initial, OpContext::None, cancel)?;
         Ok(())
     }
 
@@ -1091,7 +1305,7 @@ impl SessionCore {
         self: &Arc<Self>,
         expected_op_id: &str,
         initial: PluginEvent,
-        mut install_ctx: Option<InstallContext<'_>>,
+        mut op_ctx: OpContext<'_>,
         cancel: &Arc<CancelToken>,
     ) -> Result<OpResult, PluginRuntimeError> {
         let mut queue: VecDeque<PluginEvent> = VecDeque::new();
@@ -1310,12 +1524,34 @@ impl SessionCore {
                     }
                     PluginEffectPayload::RunArchiveJob(job) => {
                         check_op_id(expected_op_id, &job.op_id)?;
-                        let Some(ctx) = install_ctx.as_mut() else {
-                            return Err(PluginRuntimeError::ProtocolError {
-                                reason: "RunArchiveJob is only permitted during install_game".to_owned(),
-                            });
+                        let done_ev = match &mut op_ctx {
+                            OpContext::Install(ctx) => {
+                                if job.target_runtime_dir {
+                                    return Err(PluginRuntimeError::PermissionDenied {
+                                        reason:
+                                            "RunArchiveJob target_runtime_dir is only permitted during prepare_launch"
+                                                .to_owned(),
+                                    });
+                                }
+                                self.execute_archive_job(&job, ArchiveTarget::Install(ctx), cancel)
+                            }
+                            OpContext::PrepareLaunch(ctx) => {
+                                if !job.target_runtime_dir {
+                                    return Err(PluginRuntimeError::PermissionDenied {
+                                        reason: "RunArchiveJob during prepare_launch must set target_runtime_dir=true"
+                                            .to_owned(),
+                                    });
+                                }
+                                self.execute_archive_job(&job, ArchiveTarget::PrepareLaunch(ctx), cancel)
+                            }
+                            OpContext::None => {
+                                return Err(PluginRuntimeError::ProtocolError {
+                                    reason: "RunArchiveJob is only permitted during install_game or prepare_launch"
+                                        .to_owned(),
+                                });
+                            }
                         };
-                        let done_ev = match self.execute_archive_job(&job, ctx, cancel) {
+                        let done_ev = match done_ev {
                             Ok(ev) => ev,
                             Err(PluginRuntimeError::Cancelled) => {
                                 self.notify_cancel_best_effort(expected_op_id);
@@ -1327,7 +1563,7 @@ impl SessionCore {
                     }
                     PluginEffectPayload::RunTransferJob(job) => {
                         check_op_id(expected_op_id, &job.op_id)?;
-                        let Some(ctx) = install_ctx.as_mut() else {
+                        let OpContext::Install(ctx) = &mut op_ctx else {
                             return Err(PluginRuntimeError::ProtocolError {
                                 reason: "RunTransferJob is only permitted during install_game".to_owned(),
                             });
@@ -1357,6 +1593,21 @@ impl SessionCore {
                             queue.push_back(make_event(PluginEventPayload::TransferDone(done_ev)));
                         }
                     }
+                    PluginEffectPayload::PrepareLaunchResult(res) => {
+                        if terminal.is_some() {
+                            return Err(PluginRuntimeError::ProtocolError {
+                                reason: "multiple terminal effects in one batch".to_owned(),
+                            });
+                        }
+                        check_op_id(expected_op_id, &res.op_id)?;
+                        let OpContext::PrepareLaunch(ctx) = &op_ctx else {
+                            return Err(PluginRuntimeError::ProtocolError {
+                                reason: "PrepareLaunchResult is only permitted during prepare_launch".to_owned(),
+                            });
+                        };
+                        let plan = apply_prepare_launch_result(&ctx.game_dir, &ctx.runtime_dir, &res)?;
+                        terminal = Some(Ok(OpResult::PrepareLaunch(plan)));
+                    }
                     PluginEffectPayload::WsConnect(_)
                     | PluginEffectPayload::WsSend(_)
                     | PluginEffectPayload::WsClose(_)
@@ -1377,7 +1628,7 @@ impl SessionCore {
                             });
                         }
                         check_op_id(expected_op_id, &done.op_id)?;
-                        let Some(ctx) = install_ctx.as_ref() else {
+                        let OpContext::Install(ctx) = &op_ctx else {
                             return Err(PluginRuntimeError::ProtocolError {
                                 reason: "InstallComplete is only permitted during install_game".to_owned(),
                             });
@@ -1422,7 +1673,7 @@ impl SessionCore {
                 }
             }
             if let Some(res) = terminal {
-                if res.is_ok() && install_ctx.as_ref().is_some_and(|ctx| ctx.pending_transfer.is_some()) {
+                if res.is_ok() && op_ctx.has_pending_transfer() {
                     return Err(PluginRuntimeError::ProtocolError {
                         reason: "operation terminated with unflushed RunTransferJob more_batches=true".to_owned(),
                     });
@@ -1431,11 +1682,10 @@ impl SessionCore {
             }
             if queue.is_empty()
                 && ingested_more_batches
-                && let Some(ctx) = install_ctx.as_ref()
-                && let Some(pending) = ctx.pending_transfer.as_ref()
+                && let Some(pending_op) = op_ctx.pending_transfer_op_id()
             {
                 queue.push_back(make_event(PluginEventPayload::TransferDone(TransferDoneEvent {
-                    op_id: pending.op_id.clone(),
+                    op_id: pending_op,
                     ok: true,
                     files: Vec::new(),
                     bytes_downloaded: 0,
@@ -1445,7 +1695,7 @@ impl SessionCore {
             }
         }
 
-        if install_ctx.as_ref().is_some_and(|ctx| ctx.pending_transfer.is_some()) {
+        if op_ctx.has_pending_transfer() {
             return Err(PluginRuntimeError::ProtocolError {
                 reason: "RunTransferJob ended with unflushed more_batches=true".to_owned(),
             });
@@ -1567,7 +1817,7 @@ impl SessionCore {
     fn execute_archive_job(
         self: &Arc<Self>,
         job: &RunArchiveJobEffect,
-        ctx: &mut InstallContext<'_>,
+        mut target: ArchiveTarget<'_, '_>,
         cancel: &Arc<CancelToken>,
     ) -> Result<TransferDoneEvent, PluginRuntimeError> {
         validate_plugin_url(&job.url, &self.manifest, self.allow_loopback_test)?;
@@ -1578,6 +1828,7 @@ impl SessionCore {
             ArchiveFormatKind::TarXz => ArchiveFormat::TarXz,
             ArchiveFormatKind::TarGz => ArchiveFormat::TarGz,
             ArchiveFormatKind::TarZst => ArchiveFormat::TarZst,
+            ArchiveFormatKind::SevenZ => ArchiveFormat::SevenZ,
             ArchiveFormatKind::Unspecified => {
                 return Err(PluginRuntimeError::ProtocolError {
                     reason: "RunArchiveJob specified ArchiveFormatKind::Unspecified".to_owned(),
@@ -1613,31 +1864,79 @@ impl SessionCore {
             4 * 1024 * 1024 * 1024 // 4 GiB default download ceiling when store omits Content-Length
         };
 
-        let (dest_path, single_name) = if format == ArchiveFormat::SingleFile {
+        let base_root = match &target {
+            ArchiveTarget::Install(ctx) => ctx.game_dir.clone(),
+            ArchiveTarget::PrepareLaunch(ctx) => ctx.runtime_dir.clone(),
+        };
+        fs::create_dir_all(&base_root)?;
+        let canon_base = fs::canonicalize(&base_root)?;
+        let (extract_root, clean_subdir) =
+            if !job.target_subdir.trim().is_empty() {
+                let clean_sub = normalize_rel_path(job.target_subdir.trim().replace('\\', "/").as_bytes(), true)
+                    .map_err(|e| PluginRuntimeError::ProtocolError {
+                        reason: format!("invalid RunArchiveJob target_subdir '{}': {e}", job.target_subdir),
+                    })?;
+                if clean_sub.is_empty() {
+                    (base_root.clone(), None)
+                } else {
+                    // Create/verify every path component without traversing any symlink, and verify
+                    // canonical containment under `base_root` before archive staging/extraction.
+                    let safe_dir = create_real_dirs_ci_no_symlinks(&base_root, &clean_sub)
+                        .map_err(|e| PluginRuntimeError::PermissionDenied { reason: e.to_string() })?;
+                    let canon_sub = fs::canonicalize(&safe_dir)?;
+                    if !canon_sub.starts_with(&canon_base) {
+                        return Err(PluginRuntimeError::PermissionDenied {
+                            reason: format!("RunArchiveJob target_subdir '{clean_sub}' escapes sandbox root"),
+                        });
+                    }
+                    (safe_dir, Some(clean_sub))
+                }
+            } else {
+                (base_root.clone(), None)
+            };
+
+        let (dest_path, single_rel) = if format == ArchiveFormat::SingleFile {
             let clean_name = sanitize_single_filename(&job.target_filename)?;
-            (ctx.game_dir.join(&clean_name), Some(clean_name))
+            let rel = match &clean_subdir {
+                Some(sub) => format!("{sub}/{clean_name}"),
+                None => clean_name.clone(),
+            };
+            (extract_root.join(&clean_name), Some(rel))
         } else {
-            (ctx.game_dir.clone(), None)
+            (extract_root.clone(), None)
         };
 
         let safe_op_file = sanitize_op_filename(&job.op_id);
-        let part_name = if ctx.job_seq == 0 {
-            format!("{safe_op_file}.part")
-        } else {
-            format!("{safe_op_file}-j{}.part", ctx.job_seq)
+        let (part_path, limits, observer) = match &mut target {
+            ArchiveTarget::Install(ctx) => {
+                let part_name = if ctx.job_seq == 0 {
+                    format!("{safe_op_file}.part")
+                } else {
+                    format!("{safe_op_file}-j{}.part", ctx.job_seq)
+                };
+                ctx.job_seq = ctx.job_seq.saturating_add(1);
+                let part_path = ctx.part_dir.join(part_name);
+                ctx.created_parts.push(part_path.clone());
+                ctx.op_record.state = PluginOpState::RunningTransfer;
+                ctx.op_record.updated_at_ms = now_epoch_ms();
+                ctx.storage.upsert_op(ctx.op_record.clone())?;
+                (part_path, ctx.limits.clone(), Arc::clone(&ctx.observer))
+            }
+            ArchiveTarget::PrepareLaunch(ctx) => {
+                fs::create_dir_all(&ctx.part_dir)?;
+                let part_name = format!("{safe_op_file}-j{}.part", ctx.job_seq);
+                ctx.job_seq = ctx.job_seq.saturating_add(1);
+                let part_path = ctx.part_dir.join(part_name);
+                ctx.created_parts.push(part_path.clone());
+                (part_path, ctx.limits.clone(), Arc::clone(&ctx.observer))
+            }
         };
-        ctx.job_seq = ctx.job_seq.saturating_add(1);
-        let part_path = ctx.part_dir.join(part_name);
-        ctx.created_parts.push(part_path.clone());
+
         let max_extracted = if format == ArchiveFormat::SingleFile {
             0
         } else {
             job.expected_size.saturating_mul(20).clamp(MIN_ARCHIVE_EXTRACT_HEADROOM, DEFAULT_ARCHIVE_MAX_EXTRACTED)
         };
-
-        ctx.op_record.state = PluginOpState::RunningTransfer;
-        ctx.op_record.updated_at_ms = now_epoch_ms();
-        ctx.storage.upsert_op(ctx.op_record.clone())?;
 
         let spec = ArchiveJobSpec {
             op_id: job.op_id.clone(),
@@ -1659,13 +1958,17 @@ impl SessionCore {
             max_files: if format == ArchiveFormat::SingleFile { 1 } else { DEFAULT_ARCHIVE_MAX_FILES },
             max_extracted_bytes: max_extracted,
             allow_symlinks: false,
-            limits: ctx.limits.clone(),
+            limits,
+        };
+        let filter = ArchiveExtractFilter {
+            extract_prefix: non_empty(job.extract_prefix.clone()),
+            extract_allowlist: job.extract_allowlist.clone(),
         };
 
         // Bridge observer: forwards progress straight to the host UI (zero Wasm involvement)
         // and wakes Wasm ONLY on HTTP 403 `SourceAuthExpired` to refresh signed CDN URLs.
         let bridge_obs: Arc<dyn TransferObserver> = Arc::new(PluginTransferObserverBridge {
-            inner: Arc::clone(&ctx.observer),
+            inner: observer,
             core: Arc::clone(self),
             op_id: job.op_id.clone(),
             cancel: Arc::clone(cancel),
@@ -1677,14 +1980,14 @@ impl SessionCore {
             manifest: &self.manifest,
             allow_loopback_test: self.allow_loopback_test,
         };
-        let run_res = run_archive_job_internal(&spec, &scoped_fetcher, &bridge_obs, cancel);
+        let run_res = run_archive_job_with_filter(&spec, &filter, &scoped_fetcher, &bridge_obs, cancel);
 
         match run_res {
             Ok(summary) => {
-                let files = if let Some(name) = single_name {
-                    vec![InstalledFile { rel_path: name, size_bytes: summary.bytes }]
+                let files = if let Some(rel) = single_rel {
+                    vec![InstalledFile { rel_path: rel, size_bytes: summary.bytes }]
                 } else {
-                    scan_installed_files(&ctx.game_dir)?
+                    scan_installed_files(&base_root)?
                 };
                 Ok(TransferDoneEvent {
                     op_id: job.op_id.clone(),
@@ -2635,6 +2938,399 @@ fn validate_launch_targets(
 
 fn now_epoch_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+enum ArchiveTarget<'a, 'b> {
+    Install(&'a mut InstallContext<'b>),
+    PrepareLaunch(&'a mut PrepareLaunchContext<'b>),
+}
+
+/// Parses a single-file `.apkg` ZIP bundle containing `manifest.json`, `manifest.sig`, and `plugin.wasm`.
+fn parse_package_bundle_zip(bundle_zip_bytes: &[u8]) -> Result<(String, String, Vec<u8>), PluginRuntimeError> {
+    if bundle_zip_bytes.is_empty() || bundle_zip_bytes.len() > MAX_PACKAGE_BUNDLE_BYTES {
+        return Err(PluginRuntimeError::InvalidManifest {
+            reason: format!(
+                "plugin bundle size {} out of bounds (1..={MAX_PACKAGE_BUNDLE_BYTES})",
+                bundle_zip_bytes.len()
+            ),
+        });
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bundle_zip_bytes))
+        .map_err(|e| PluginRuntimeError::InvalidManifest { reason: format!("invalid plugin bundle archive: {e}") })?;
+    if archive.len() > MAX_PACKAGE_BUNDLE_ENTRIES {
+        return Err(PluginRuntimeError::InvalidManifest {
+            reason: format!("plugin bundle contains {} entries (max {MAX_PACKAGE_BUNDLE_ENTRIES})", archive.len()),
+        });
+    }
+    let mut manifest_json: Option<String> = None;
+    let mut sig_hex: Option<String> = None;
+    let mut wasm_bytes: Option<Vec<u8>> = None;
+
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| PluginRuntimeError::InvalidManifest { reason: format!("corrupt bundle entry #{idx}: {e}") })?;
+        if entry.is_dir() || entry.is_symlink() {
+            continue;
+        }
+        let leaf = entry
+            .name()
+            .map_err(|e| PluginRuntimeError::InvalidManifest { reason: format!("invalid bundle entry name: {e}") })?
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .to_owned();
+        let (cap, target_kind) = match leaf.as_str() {
+            "manifest.json" => {
+                if manifest_json.is_some() {
+                    return Err(PluginRuntimeError::InvalidManifest {
+                        reason: "plugin bundle contains duplicate manifest.json".to_owned(),
+                    });
+                }
+                (MAX_MANIFEST_JSON_BYTES, 0u8)
+            }
+            "manifest.sig" => {
+                if sig_hex.is_some() {
+                    return Err(PluginRuntimeError::InvalidManifest {
+                        reason: "plugin bundle contains duplicate manifest.sig".to_owned(),
+                    });
+                }
+                (512usize, 1u8)
+            }
+            "plugin.wasm" => {
+                if wasm_bytes.is_some() {
+                    return Err(PluginRuntimeError::InvalidManifest {
+                        reason: "plugin bundle contains duplicate plugin.wasm".to_owned(),
+                    });
+                }
+                (MAX_WASM_MODULE_BYTES as usize, 2u8)
+            }
+            _ => continue,
+        };
+        let mut buf = Vec::new();
+        let mut limited = (&mut entry).take((cap + 1) as u64);
+        limited.read_to_end(&mut buf)?;
+        if buf.len() > cap {
+            return Err(PluginRuntimeError::InvalidManifest {
+                reason: format!("bundle entry '{leaf}' exceeds {cap} B limit"),
+            });
+        }
+        match target_kind {
+            0 => {
+                manifest_json = Some(String::from_utf8(buf).map_err(|_| PluginRuntimeError::InvalidManifest {
+                    reason: "manifest.json is not valid UTF-8".to_owned(),
+                })?);
+            }
+            1 => {
+                sig_hex = Some(
+                    String::from_utf8(buf)
+                        .map_err(|_| PluginRuntimeError::SignatureInvalid {
+                            reason: "manifest.sig is not valid UTF-8".to_owned(),
+                        })?
+                        .trim()
+                        .to_owned(),
+                );
+            }
+            2 => wasm_bytes = Some(buf),
+            _ => {}
+        }
+    }
+
+    let manifest_json = manifest_json.ok_or_else(|| PluginRuntimeError::InvalidManifest {
+        reason: "plugin bundle is missing manifest.json".to_owned(),
+    })?;
+    let sig_hex = sig_hex.ok_or_else(|| PluginRuntimeError::SignatureInvalid {
+        reason: "plugin bundle is missing manifest.sig".to_owned(),
+    })?;
+    let wasm_bytes = wasm_bytes
+        .ok_or_else(|| PluginRuntimeError::WasmInvalid { reason: "plugin bundle is missing plugin.wasm".to_owned() })?;
+    Ok((manifest_json, sig_hex, wasm_bytes))
+}
+
+/// Inspects a Windows PE executable header to determine runtime width (`32`, `64`, or `0` if unknown).
+/// Recognizes AnyCPU `.NET` IL-only PE32 executables (neither `32BITREQUIRED` nor `32BITPREFERRED`)
+/// as 64-bit so 64-bit Wine loaders match the resulting process architecture.
+fn probe_pe_arch(path: &Path) -> u32 {
+    let Ok(mut f) = fs::File::open(path) else {
+        return 0;
+    };
+    let mut dos = [0u8; 64];
+    if f.read_exact(&mut dos).is_err() || &dos[0..2] != b"MZ" {
+        return 0;
+    }
+    let e_lfanew = u32::from_le_bytes([dos[60], dos[61], dos[62], dos[63]]);
+    if !(4..=16 * 1024 * 1024).contains(&e_lfanew) {
+        return 0;
+    }
+    if f.seek(SeekFrom::Start(u64::from(e_lfanew))).is_err() {
+        return 0;
+    }
+    let mut pe = [0u8; 24];
+    if f.read_exact(&mut pe).is_err() || &pe[0..4] != b"PE\0\0" {
+        return 0;
+    }
+    let machine = u16::from_le_bytes([pe[4], pe[5]]);
+    let num_sections = u16::from_le_bytes([pe[6], pe[7]]) as usize;
+    let opt_hdr_size = u16::from_le_bytes([pe[20], pe[21]]) as usize;
+    match machine {
+        0x8664 | 0xaa64 | 0xa641 => 64,
+        0x014c => {
+            if (216..=4096).contains(&opt_hdr_size) && num_sections <= 128 {
+                let mut opt = vec![0u8; opt_hdr_size];
+                if f.read_exact(&mut opt).is_ok() && u16::from_le_bytes([opt[0], opt[1]]) == 0x010b {
+                    let num_rva = u32::from_le_bytes([opt[92], opt[93], opt[94], opt[95]]);
+                    if num_rva > 14 {
+                        let clr_rva = u32::from_le_bytes([opt[208], opt[209], opt[210], opt[211]]);
+                        let clr_size = u32::from_le_bytes([opt[212], opt[213], opt[214], opt[215]]);
+                        if clr_rva != 0 && clr_size >= 72 {
+                            let mut secs = vec![0u8; num_sections * 40];
+                            if f.read_exact(&mut secs).is_ok() {
+                                for sec in secs.as_chunks::<40>().0 {
+                                    let v_size = u32::from_le_bytes([sec[8], sec[9], sec[10], sec[11]]);
+                                    let v_addr = u32::from_le_bytes([sec[12], sec[13], sec[14], sec[15]]);
+                                    let raw_size = u32::from_le_bytes([sec[16], sec[17], sec[18], sec[19]]);
+                                    let raw_ptr = u32::from_le_bytes([sec[20], sec[21], sec[22], sec[23]]);
+                                    let span = v_size.max(raw_size);
+                                    if clr_rva >= v_addr && clr_rva.saturating_sub(v_addr) < span {
+                                        let off = u64::from(raw_ptr) + u64::from(clr_rva - v_addr);
+                                        let mut cor20 = [0u8; 20];
+                                        if f.seek(SeekFrom::Start(off)).is_ok() && f.read_exact(&mut cor20).is_ok() {
+                                            let flags =
+                                                u32::from_le_bytes([cor20[16], cor20[17], cor20[18], cor20[19]]);
+                                            let il_only = (flags & 0x0000_0001) != 0;
+                                            let req_32 = (flags & 0x0000_0002) != 0;
+                                            let pref_32 = (flags & 0x0002_0000) != 0;
+                                            if il_only && !req_32 && !pref_32 {
+                                                return 64;
+                                            }
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            32
+        }
+        _ => 0,
+    }
+}
+
+fn is_valid_launch_env_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 128
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
+/// Blocks engine/loader/OS reserved environment keys from plugin launch overrides.
+fn is_protected_launch_env_key(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "PATH"
+            | "HOME"
+            | "USER"
+            | "TMPDIR"
+            | "TEMP"
+            | "TMP"
+            | "DISPLAY"
+            | "WAYLAND_DISPLAY"
+            | "SHELL"
+            | "PWD"
+            | "CURL_CA_BUNDLE"
+            | "DXVK_SHADER_CACHE_PATH"
+            | "DXVK_STATE_CACHE_PATH"
+            | "DXVK_LOG_PATH"
+            | "DXVK_CONFIG_FILE"
+    ) || upper.starts_with("LD_")
+        || upper.starts_with("DYLD_")
+        || upper.starts_with("VK_")
+        || upper.starts_with("WINE")
+        || upper.starts_with("GST_")
+        || upper.starts_with("WRAPPER_")
+        || upper.starts_with("ANDROID_")
+        || upper.starts_with("FEX_")
+        || upper.starts_with("BOX64_")
+        || upper.starts_with("XDG_")
+        || upper.starts_with("MESA_")
+        || upper.starts_with("TU_")
+        || upper.starts_with("GALLIUM_")
+        || upper.starts_with("LIBGL_")
+        || upper.starts_with("EGL_")
+        || upper.starts_with("FOSSILIZE_")
+        || upper.starts_with("VKD3D_")
+        || upper.starts_with("MTL_")
+        || upper.starts_with("DXMT_")
+        || upper.starts_with("MVK_")
+        || upper.starts_with("SSL_CERT_")
+        || upper.starts_with("AMPHORA_")
+}
+
+fn apply_prepare_launch_result(
+    game_dir: &Path,
+    runtime_dir: &Path,
+    res: &PrepareLaunchResultEffect,
+) -> Result<Option<WasmLaunchPlan>, PluginRuntimeError> {
+    if res.runtime_writes.len() > MAX_RUNTIME_WRITES || res.runtime_deletes.len() > MAX_RUNTIME_WRITES {
+        return Err(PluginRuntimeError::ProtocolError {
+            reason: format!("PrepareLaunchResult exceeds max {MAX_RUNTIME_WRITES} runtime file ops"),
+        });
+    }
+    let total_write_bytes: usize = res.runtime_writes.iter().map(|w| w.content.len()).sum();
+    if total_write_bytes > MAX_RUNTIME_WRITE_TOTAL_BYTES {
+        return Err(PluginRuntimeError::ProtocolError {
+            reason: format!(
+                "PrepareLaunchResult runtime_writes {total_write_bytes} exceeds {MAX_RUNTIME_WRITE_TOTAL_BYTES} B"
+            ),
+        });
+    }
+
+    let canon_runtime = fs::canonicalize(runtime_dir)?;
+    for w in &res.runtime_writes {
+        let clean = normalize_rel_path(w.rel_path.replace('\\', "/").as_bytes(), false).map_err(|e| {
+            PluginRuntimeError::ProtocolError { reason: format!("invalid runtime_write path '{}': {e}", w.rel_path) }
+        })?;
+        let target = match clean.rsplit_once('/') {
+            Some((parent_rel, leaf)) => {
+                let parent_dir = create_real_dirs_ci_no_symlinks(runtime_dir, parent_rel)
+                    .map_err(|e| PluginRuntimeError::PermissionDenied { reason: e.to_string() })?;
+                parent_dir.join(leaf)
+            }
+            None => runtime_dir.join(&clean),
+        };
+        if let Ok(meta) = fs::symlink_metadata(&target)
+            && (meta.file_type().is_symlink() || meta.is_dir())
+        {
+            return Err(PluginRuntimeError::PermissionDenied {
+                reason: format!("runtime_write '{}' collides with symlink or directory", clean),
+            });
+        }
+        let parent = target.parent().unwrap_or(runtime_dir);
+        let canon_parent = fs::canonicalize(parent)?;
+        if !canon_parent.starts_with(&canon_runtime) {
+            return Err(PluginRuntimeError::PermissionDenied {
+                reason: format!("runtime_write '{}' escapes runtime_dir", clean),
+            });
+        }
+        let seq = RUNTIME_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".amphora-rt-{}-{}-{seq}.tmp", std::process::id(), now_epoch_ms()));
+        fs::write(&tmp, &w.content)?;
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(PluginRuntimeError::from(e));
+        }
+    }
+
+    for del in &res.runtime_deletes {
+        let clean = normalize_rel_path(del.replace('\\', "/").as_bytes(), false).map_err(|e| {
+            PluginRuntimeError::ProtocolError { reason: format!("invalid runtime_delete path '{del}': {e}") }
+        })?;
+        if let Some((path, _)) = resolve_rel_path_ci_no_symlink(runtime_dir, &clean)
+            && let Ok(canon) = fs::canonicalize(&path)
+            && canon.starts_with(&canon_runtime)
+            && canon.is_file()
+        {
+            let _ = fs::remove_file(&canon);
+        }
+    }
+
+    if !res.use_override {
+        return Ok(None);
+    }
+
+    if res.args.len() > MAX_LAUNCH_ARGS {
+        return Err(PluginRuntimeError::ProtocolError {
+            reason: format!("PrepareLaunchResult exceeds max {MAX_LAUNCH_ARGS} args"),
+        });
+    }
+    for a in &res.args {
+        if a.len() > MAX_LAUNCH_ARG_LEN || a.contains('\0') {
+            return Err(PluginRuntimeError::ProtocolError { reason: "invalid PrepareLaunchResult arg".to_owned() });
+        }
+    }
+
+    let canon_game = fs::canonicalize(game_dir)?;
+    let resolve_base = |base_i32: i32| -> Result<(&Path, &Path), PluginRuntimeError> {
+        match LaunchPathBase::try_from(base_i32) {
+            Ok(LaunchPathBase::Game) => Ok((game_dir, canon_game.as_path())),
+            Ok(LaunchPathBase::Runtime) => Ok((runtime_dir, canon_runtime.as_path())),
+            Err(_) => Err(PluginRuntimeError::ProtocolError { reason: format!("unknown LaunchPathBase {base_i32}") }),
+        }
+    };
+
+    let (exe_base, exe_canon_root) = resolve_base(res.executable_base)?;
+    let clean_exe = normalize_rel_path(res.executable_rel_path.replace('\\', "/").as_bytes(), false)
+        .map_err(|e| PluginRuntimeError::ProtocolError { reason: format!("invalid executable_rel_path: {e}") })?;
+    let Some((exe_cand, _)) = resolve_rel_path_ci_no_symlink(exe_base, &clean_exe) else {
+        return Err(PluginRuntimeError::PluginError {
+            code: ErrorCode::Corrupt as u32,
+            user_message: format!("Prepared launch executable '{clean_exe}' does not exist"),
+            debug_message: "missing prepared executable".to_owned(),
+            retryable: false,
+        });
+    };
+    let canon_exe = fs::canonicalize(&exe_cand)?;
+    if !canon_exe.starts_with(exe_canon_root) || !canon_exe.is_file() {
+        return Err(PluginRuntimeError::PermissionDenied {
+            reason: format!("prepared executable '{clean_exe}' escapes allowed root"),
+        });
+    }
+
+    let (wd_base, wd_canon_root) = resolve_base(res.working_dir_base)?;
+    let canon_wd = if res.working_dir_rel_path.trim().is_empty() {
+        wd_canon_root.to_path_buf()
+    } else {
+        let clean_wd = normalize_rel_path(res.working_dir_rel_path.replace('\\', "/").as_bytes(), true)
+            .map_err(|e| PluginRuntimeError::ProtocolError { reason: format!("invalid working_dir_rel_path: {e}") })?;
+        if clean_wd.is_empty() {
+            wd_canon_root.to_path_buf()
+        } else {
+            let Some((wd_cand, _)) = resolve_rel_path_ci_no_symlink(wd_base, &clean_wd) else {
+                return Err(PluginRuntimeError::PluginError {
+                    code: ErrorCode::Corrupt as u32,
+                    user_message: format!("Prepared working directory '{clean_wd}' does not exist"),
+                    debug_message: "missing prepared working dir".to_owned(),
+                    retryable: false,
+                });
+            };
+            let c = fs::canonicalize(&wd_cand)?;
+            if !c.starts_with(wd_canon_root) || !c.is_dir() {
+                return Err(PluginRuntimeError::PermissionDenied {
+                    reason: format!("prepared working directory '{clean_wd}' escapes allowed root"),
+                });
+            }
+            c
+        }
+    };
+
+    let mut env = Vec::new();
+    let mut seen_env = HashSet::new();
+    for entry in &res.env {
+        let name = entry.name.trim();
+        if !is_valid_launch_env_name(name)
+            || is_protected_launch_env_key(name)
+            || entry.value.contains('\0')
+            || entry.value.len() > MAX_LAUNCH_ENV_VALUE_LEN
+        {
+            continue;
+        }
+        if seen_env.insert(name.to_owned()) {
+            if env.len() >= MAX_LAUNCH_ENV_ENTRIES {
+                break;
+            }
+            env.push(WasmLaunchEnvVar { name: name.to_owned(), value: entry.value.clone(), redacted: entry.redacted });
+        }
+    }
+
+    Ok(Some(WasmLaunchPlan {
+        executable_path: canon_exe.to_string_lossy().into_owned(),
+        working_dir: canon_wd.to_string_lossy().into_owned(),
+        args: res.args.clone(),
+        env,
+    }))
 }
 
 fn make_event(payload: PluginEventPayload) -> PluginEvent {
