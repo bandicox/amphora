@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Loopback HTTP test server (127.0.0.1) for on-device instrumentation benchmarks only;
+         never merged into debug or release library/app manifests. -->
+    <application android:usesCleartextTraffic="true" />
+</manifest>

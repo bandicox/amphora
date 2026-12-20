@@ -16,3 +16,9 @@
     public void framePresented();
     public void setClipboardText(java.lang.String);
 }
+
+# OkHttp / Okio optional non-Android JVM platform classes
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**

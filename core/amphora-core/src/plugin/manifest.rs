@@ -15,12 +15,12 @@ pub const MAX_WASM_MODULE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MIN_PLUGIN_MEMORY_BYTES: u32 = 64 * 1024;
 /// Default guest linear memory limit (8 MiB).
 pub const DEFAULT_PLUGIN_MEMORY_BYTES: u32 = 8 * 1024 * 1024;
-/// Hard ceiling on guest linear memory limit (32 MiB).
-pub const MAX_PLUGIN_MEMORY_BYTES: u32 = 32 * 1024 * 1024;
-/// Default fuel budget per `amphora_handle` invocation.
-pub const DEFAULT_PLUGIN_FUEL_PER_CALL: u64 = 25_000_000;
-/// Hard ceiling on fuel budget per `amphora_handle` invocation.
-pub const MAX_PLUGIN_FUEL_PER_CALL: u64 = 200_000_000;
+/// Hard ceiling on guest linear memory limit (128 MiB — Stage E1 recalibrated for large manifests).
+pub const MAX_PLUGIN_MEMORY_BYTES: u32 = 128 * 1024 * 1024;
+/// Default fuel budget per `amphora_handle` invocation (2.5B — Stage E1 recalibrated).
+pub const DEFAULT_PLUGIN_FUEL_PER_CALL: u64 = 2_500_000_000;
+/// Hard ceiling on fuel budget per `amphora_handle` invocation (25B — Stage E1 recalibrated).
+pub const MAX_PLUGIN_FUEL_PER_CALL: u64 = 25_000_000_000;
 
 const MAX_ALLOWED_DOMAINS: usize = 32;
 const MAX_SECRET_DOMAINS: usize = 8;
@@ -62,6 +62,10 @@ pub struct PluginPackageManifest {
     pub max_memory_bytes: u32,
     #[serde(default = "default_fuel_per_call")]
     pub max_fuel_per_call: u64,
+    #[serde(default)]
+    pub min_host_protocol_version: u32,
+    #[serde(default)]
+    pub allow_secret_read: bool,
 }
 
 impl PluginPackageManifest {
@@ -220,6 +224,15 @@ impl PluginPackageManifest {
                 reason: format!(
                     "maxFuelPerCall {} out of range (1..={MAX_PLUGIN_FUEL_PER_CALL})",
                     self.max_fuel_per_call
+                ),
+            });
+        }
+        if self.min_host_protocol_version > amphora_plugin_proto::HOST_PROTOCOL_VERSION {
+            return Err(PluginRuntimeError::InvalidManifest {
+                reason: format!(
+                    "plugin requires host protocol version {}, but this host supports {}",
+                    self.min_host_protocol_version,
+                    amphora_plugin_proto::HOST_PROTOCOL_VERSION
                 ),
             });
         }

@@ -82,7 +82,13 @@ fn fast_limits(attempts: u32) -> TransferLimits {
 }
 
 fn test_source(id: &str, base_url: &str, weight: u32) -> TransferSource {
-    TransferSource { id: id.to_owned(), base_url: base_url.to_owned(), headers: Vec::new(), weight }
+    TransferSource {
+        id: id.to_owned(),
+        base_url: base_url.to_owned(),
+        url_query: String::new(),
+        headers: Vec::new(),
+        weight,
+    }
 }
 
 fn make_tar_bytes(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
@@ -126,7 +132,7 @@ fn download_file_resumes_handles_bad_206_overflow_416_404_failover_403_and_disk_
             let start = req.range.map(|r| r.start as usize).unwrap_or(0);
             let slice = &payload_c[start..];
             let cr = format!("bytes {}-{}/{}", start, payload_c.len() - 1, payload_c.len());
-            sink.on_response(206, Some(slice.len() as u64), Some(cr))?;
+            sink.on_response(206, Some(slice.len() as u64), Some(cr), None)?;
             sink.write(slice.to_vec())
         }),
         Box::new(RecordingObserver::default()),
@@ -154,10 +160,10 @@ fn download_file_resumes_handles_bad_206_overflow_416_404_failover_403_and_disk_
         },
         fn_fetcher(move |_req, sink, _cancel| {
             if calls_c.fetch_add(1, Ordering::SeqCst) == 0 {
-                sink.on_response(206, Some(100), None)?;
+                sink.on_response(206, Some(100), None, None)?;
                 sink.write(vec![0; 100])
             } else {
-                sink.on_response(200, Some(payload_c.len() as u64), None)?;
+                sink.on_response(200, Some(payload_c.len() as u64), None, None)?;
                 sink.write(payload_c.clone())
             }
         }),
@@ -181,7 +187,7 @@ fn download_file_resumes_handles_bad_206_overflow_416_404_failover_403_and_disk_
             limits: fast_limits(3),
         },
         fn_fetcher(|_req, sink, _cancel| {
-            sink.on_response(200, None, None)?;
+            sink.on_response(200, None, None, None)?;
             sink.write(vec![0x2A; 2048])
         }),
         Box::new(RecordingObserver::default()),
@@ -205,7 +211,7 @@ fn download_file_resumes_handles_bad_206_overflow_416_404_failover_403_and_disk_
         },
         fn_fetcher(move |_req, sink, _cancel| {
             calls_404_c.fetch_add(1, Ordering::SeqCst);
-            sink.on_response(404, None, None)
+            sink.on_response(404, None, None, None)
         }),
         Box::new(RecordingObserver::default()),
         CancelToken::new(),
@@ -231,9 +237,9 @@ fn download_file_resumes_handles_bad_206_overflow_416_404_failover_403_and_disk_
         },
         fn_fetcher(move |req, sink, _cancel| {
             if req.url.starts_with("https://primary.example") {
-                sink.on_response(503, None, None)
+                sink.on_response(503, None, None, None)
             } else {
-                sink.on_response(200, Some(payload_c.len() as u64), None)?;
+                sink.on_response(200, Some(payload_c.len() as u64), None, None)?;
                 sink.write(payload_c.clone())
             }
         }),
@@ -253,6 +259,7 @@ fn download_file_resumes_handles_bad_206_overflow_416_404_failover_403_and_disk_
             Some(TransferSource {
                 id: "cdn-auth".to_owned(),
                 base_url: "https://auth.example".to_owned(),
+                url_query: String::new(),
                 headers: vec![HeaderPair { name: "Authorization".to_owned(), value: "Bearer fresh".to_owned() }],
                 weight: 10,
             })
@@ -264,6 +271,7 @@ fn download_file_resumes_handles_bad_206_overflow_416_404_failover_403_and_disk_
             sources: vec![TransferSource {
                 id: "cdn-auth".to_owned(),
                 base_url: "https://auth.example".to_owned(),
+                url_query: String::new(),
                 headers: vec![HeaderPair { name: "Authorization".to_owned(), value: "Bearer stale".to_owned() }],
                 weight: 10,
             }],
@@ -276,9 +284,9 @@ fn download_file_resumes_handles_bad_206_overflow_416_404_failover_403_and_disk_
         fn_fetcher(move |req, sink, _cancel| {
             let fresh = req.headers.iter().any(|h| h.value == "Bearer fresh");
             if !fresh {
-                sink.on_response(403, None, None)
+                sink.on_response(403, None, None, None)
             } else {
-                sink.on_response(200, Some(payload_c.len() as u64), None)?;
+                sink.on_response(200, Some(payload_c.len() as u64), None, None)?;
                 sink.write(payload_c.clone())
             }
         }),
@@ -331,7 +339,7 @@ fn download_file_rate_limit_paces_and_preserves_partial_on_cancel() {
             limits,
         },
         fn_fetcher(move |_req, sink, _cancel| {
-            sink.on_response(200, Some(large_c.len() as u64), None)?;
+            sink.on_response(200, Some(large_c.len() as u64), None, None)?;
             for chunk in large_c.chunks(32 * 1024) {
                 sink.write(chunk.to_vec())?;
             }
@@ -357,7 +365,7 @@ fn download_file_rate_limit_paces_and_preserves_partial_on_cancel() {
             limits: fast_limits(2),
         },
         fn_fetcher(move |_req, sink, cancel| {
-            sink.on_response(200, Some(payload_c.len() as u64), None)?;
+            sink.on_response(200, Some(payload_c.len() as u64), None, None)?;
             sink.write(payload_c[..32 * 1024].to_vec())?;
             cancel.cancel();
             sink.write(payload_c[32 * 1024..].to_vec())
@@ -431,7 +439,7 @@ fn archive_job_extracts_tar_xz_tar_gz_tar_zst_zip_and_rejects_bad_digest_and_tra
                 limits: fast_limits(2),
             },
             fn_fetcher(move |_req, sink, _cancel| {
-                sink.on_response(200, Some(bytes_c.len() as u64), None)?;
+                sink.on_response(200, Some(bytes_c.len() as u64), None, None)?;
                 sink.write(bytes_c.clone())
             }),
             Box::new(RecordingObserver::default()),
@@ -468,7 +476,7 @@ fn archive_job_extracts_tar_xz_tar_gz_tar_zst_zip_and_rejects_bad_digest_and_tra
             limits: fast_limits(1),
         },
         fn_fetcher(|_req, sink, _cancel| {
-            sink.on_response(200, Some(16), None)?;
+            sink.on_response(200, Some(16), None, None)?;
             sink.write(vec![0xAB; 16])
         }),
         Box::new(RecordingObserver::default()),
@@ -508,7 +516,7 @@ fn archive_job_extracts_tar_xz_tar_gz_tar_zst_zip_and_rejects_bad_digest_and_tra
             limits: fast_limits(1),
         },
         fn_fetcher(move |_req, sink, _cancel| {
-            sink.on_response(200, Some(evil_c.len() as u64), None)?;
+            sink.on_response(200, Some(evil_c.len() as u64), None, None)?;
             sink.write(evil_c.clone())
         }),
         Box::new(RecordingObserver::default()),
@@ -641,12 +649,14 @@ fn chunk_session_multi_worker_encrypted_case_folding_auth_dedup_and_20_crash_res
             TransferSource {
                 id: "cdn-primary".to_owned(),
                 base_url: "https://cdn1.example".to_owned(),
+                url_query: String::new(),
                 headers: vec![HeaderPair { name: "X-Token".to_owned(), value: "expired".to_owned() }],
                 weight: 20,
             },
             TransferSource {
                 id: "cdn-backup".to_owned(),
                 base_url: "https://cdn2.example".to_owned(),
+                url_query: String::new(),
                 headers: vec![HeaderPair { name: "X-Token".to_owned(), value: "valid".to_owned() }],
                 weight: 10,
             },
@@ -673,6 +683,7 @@ fn chunk_session_multi_worker_encrypted_case_folding_auth_dedup_and_20_crash_res
                     Some(TransferSource {
                         id: id.to_owned(),
                         base_url: "https://cdn1.example".to_owned(),
+                        url_query: String::new(),
                         headers: vec![HeaderPair { name: "X-Token".to_owned(), value: "valid".to_owned() }],
                         weight: 20,
                     })
@@ -683,7 +694,7 @@ fn chunk_session_multi_worker_encrypted_case_folding_auth_dedup_and_20_crash_res
                 fn_fetcher(move |req, sink, _cancel| {
                     let valid = req.headers.iter().any(|h| h.value == "valid");
                     if !valid {
-                        return sink.on_response(403, None, None);
+                        return sink.on_response(403, None, None, None);
                     }
                     let path = req.url.split(".example").nth(1).unwrap();
                     let mut bytes = st.get(path).unwrap().clone();
@@ -694,7 +705,7 @@ fn chunk_session_multi_worker_encrypted_case_folding_auth_dedup_and_20_crash_res
                     {
                         bytes[0] ^= 0xFF;
                     }
-                    sink.on_response(200, Some(bytes.len() as u64), None)?;
+                    sink.on_response(200, Some(bytes.len() as u64), None, None)?;
                     sink.write(bytes)
                 }),
                 Box::new(obs),
@@ -756,7 +767,7 @@ fn chunk_session_multi_worker_encrypted_case_folding_auth_dedup_and_20_crash_res
                 fetches.fetch_add(1, Ordering::SeqCst);
                 let path = req.url.split(".example").nth(1).unwrap();
                 let bytes = st.get(path).unwrap().clone();
-                sink.on_response(200, Some(bytes.len() as u64), None)?;
+                sink.on_response(200, Some(bytes.len() as u64), None, None)?;
                 sink.write(bytes)
             }),
             Box::new(RecordingObserver::default()),
@@ -834,7 +845,7 @@ fn carbon_review_regressions_url_truncation_piece_validation_zip_dos_vz_raw_and_
             limits: fast_limits(1),
         },
         fn_fetcher(|_req, sink, _cancel| {
-            sink.on_response(200, Some(500), None)?;
+            sink.on_response(200, Some(500), None, None)?;
             sink.write(vec![1u8; 100])
         }),
         Box::new(RecordingObserver::default()),
@@ -920,7 +931,7 @@ fn carbon_review_regressions_url_truncation_piece_validation_zip_dos_vz_raw_and_
             limits: fast_limits(1),
         },
         fn_fetcher(move |_req, sink, _cancel| {
-            sink.on_response(200, Some(deep_c.len() as u64), None)?;
+            sink.on_response(200, Some(deep_c.len() as u64), None, None)?;
             sink.write(deep_c.clone())
         }),
         Box::new(RecordingObserver::default()),
@@ -959,7 +970,7 @@ fn carbon_review_regressions_url_truncation_piece_validation_zip_dos_vz_raw_and_
             limits: fast_limits(1),
         },
         fn_fetcher(move |_req, sink, _cancel| {
-            sink.on_response(200, Some(flood_c.len() as u64), None)?;
+            sink.on_response(200, Some(flood_c.len() as u64), None, None)?;
             sink.write(flood_c.clone())
         }),
         Box::new(RecordingObserver::default()),
@@ -993,7 +1004,7 @@ fn carbon_review_regressions_url_truncation_piece_validation_zip_dos_vz_raw_and_
     let err = s1
         .run_worker(
             fn_fetcher(move |_req, sink, _cancel| {
-                sink.on_response(200, Some(bad_c.len() as u64), None)?;
+                sink.on_response(200, Some(bad_c.len() as u64), None, None)?;
                 sink.write(bad_c.clone())
             }),
             Box::new(RecordingObserver::default()),
@@ -1006,7 +1017,7 @@ fn carbon_review_regressions_url_truncation_piece_validation_zip_dos_vz_raw_and_
     let good_c = good_bytes.clone();
     s2.run_worker(
         fn_fetcher(move |_req, sink, _cancel| {
-            sink.on_response(200, Some(good_c.len() as u64), None)?;
+            sink.on_response(200, Some(good_c.len() as u64), None, None)?;
             sink.write(good_c.clone())
         }),
         Box::new(RecordingObserver::default()),
@@ -1016,4 +1027,196 @@ fn carbon_review_regressions_url_truncation_piece_validation_zip_dos_vz_raw_and_
     assert_eq!(sum.pieces_reused, 0);
     assert_eq!(sum.pieces_downloaded, 1);
     assert_eq!(fs::read(poison_dest.join("check.bin")).unwrap(), good_bytes);
+}
+
+#[test]
+fn stage_e1_step0_t1_small_files_t3_503_window_and_t4_401_url_query() {
+    let dir = tempdir().unwrap();
+
+    // T-4: HTTP 401 triggers on_source_auth_expired + appends url_query token cleanly!
+    let dest_401 = dir.path().join("dest-401");
+    let state_401 = dir.path().join("state-401");
+    let payload = b"steam-chunk-payload-t4".to_vec();
+    let sha1 = compute_check_hex(&payload, DigestAlgorithm::Sha1, 0);
+    let sess_401 = TransferSession::new(
+        TransferJobSpec {
+            op_id: "t4-401-query".to_owned(),
+            dest_dir: dest_401.to_string_lossy().into_owned(),
+            state_dir: state_401.to_string_lossy().into_owned(),
+            sources: vec![TransferSource {
+                id: "steam-cdn".to_owned(),
+                base_url: "https://cdn.example".to_owned(),
+                url_query: "token=stale".to_owned(),
+                headers: Vec::new(),
+                weight: 10,
+            }],
+            files: vec![FileItemSpec {
+                rel_path: "bin/data.bin".to_owned(),
+                size: payload.len() as u64,
+                whole_check: Some(PieceCheck { algorithm: DigestAlgorithm::Sha1, expected_hex: sha1.clone(), seed: 0 }),
+                executable: false,
+                pieces: vec![PieceSpec {
+                    url_path: "/depot/1/chunk/abc?v=1".to_owned(),
+                    range: None,
+                    file_offset: 0,
+                    wire_len: payload.len() as u32,
+                    plain_len: payload.len() as u32,
+                    decrypt: PieceDecrypt::None,
+                    container: PieceContainer::Raw,
+                    checks: vec![PieceCheck { algorithm: DigestAlgorithm::Sha1, expected_hex: sha1.clone(), seed: 0 }],
+                }],
+            }],
+            limits: fast_limits(3),
+        },
+        CancelToken::new(),
+    )
+    .unwrap();
+
+    let payload_c = payload.clone();
+    let seen_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_urls_c = Arc::clone(&seen_urls);
+    let obs_401 = RecordingObserver {
+        auth_refresh: Some(Arc::new(|id| {
+            Some(TransferSource {
+                id: id.to_owned(),
+                base_url: "https://cdn.example".to_owned(),
+                url_query: "?token=fresh401".to_owned(),
+                headers: Vec::new(),
+                weight: 10,
+            })
+        })),
+        ..Default::default()
+    };
+    sess_401
+        .run_worker(
+            fn_fetcher(move |req, sink, _cancel| {
+                seen_urls_c.lock().unwrap().push(req.url.clone());
+                if req.url.contains("token=fresh401") {
+                    sink.on_response(200, Some(payload_c.len() as u64), None, None)?;
+                    sink.write(payload_c.clone())
+                } else {
+                    sink.on_response(401, None, None, None)
+                }
+            }),
+            Box::new(obs_401),
+        )
+        .unwrap();
+    sess_401.finish().unwrap();
+    let urls = seen_urls.lock().unwrap();
+    assert_eq!(urls.len(), 2);
+    assert_eq!(urls[0], "https://cdn.example/depot/1/chunk/abc?v=1&token=stale");
+    assert_eq!(urls[1], "https://cdn.example/depot/1/chunk/abc?v=1&token=fresh401");
+    assert_eq!(fs::read(dest_401.join("bin/data.bin")).unwrap(), payload);
+
+    // T-3: 12 consecutive HTTP 503 responses (exceeding max_attempts=3) succeed within the 24-attempt cold-chunk window!
+    let dest_503 = dir.path().join("dest-503");
+    let state_503 = dir.path().join("state-503");
+    let sess_503 = TransferSession::new(
+        TransferJobSpec {
+            op_id: "t3-503-window".to_owned(),
+            dest_dir: dest_503.to_string_lossy().into_owned(),
+            state_dir: state_503.to_string_lossy().into_owned(),
+            sources: vec![test_source("edge", "https://edge.example", 10)],
+            files: vec![FileItemSpec {
+                rel_path: "cold.bin".to_owned(),
+                size: payload.len() as u64,
+                whole_check: None,
+                executable: false,
+                pieces: vec![PieceSpec {
+                    url_path: "/cold".to_owned(),
+                    range: None,
+                    file_offset: 0,
+                    wire_len: payload.len() as u32,
+                    plain_len: payload.len() as u32,
+                    decrypt: PieceDecrypt::None,
+                    container: PieceContainer::Raw,
+                    checks: Vec::new(),
+                }],
+            }],
+            limits: fast_limits(3),
+        },
+        CancelToken::new(),
+    )
+    .unwrap();
+    let hits_503 = Arc::new(AtomicUsize::new(0));
+    let hits_503_c = Arc::clone(&hits_503);
+    let payload_c = payload.clone();
+    sess_503
+        .run_worker(
+            fn_fetcher(move |_req, sink, _cancel| {
+                if hits_503_c.fetch_add(1, Ordering::SeqCst) < 12 {
+                    sink.on_response(503, None, None, None)
+                } else {
+                    sink.on_response(200, Some(payload_c.len() as u64), None, None)?;
+                    sink.write(payload_c.clone())
+                }
+            }),
+            Box::new(RecordingObserver::default()),
+        )
+        .unwrap();
+    sess_503.finish().unwrap();
+    assert_eq!(hits_503.load(Ordering::SeqCst), 13);
+
+    // T-1: 2,000 small single-piece files across 40 directories on 8 workers complete rapidly with batched bitset checkpoints!
+    let dest_small = dir.path().join("dest-small");
+    let state_small = dir.path().join("state-small");
+    let small_bytes = vec![0x5Au8; 512];
+    let mut small_files = Vec::with_capacity(2_000);
+    for i in 0..2_000usize {
+        small_files.push(FileItemSpec {
+            rel_path: format!("assets/dir_{:02}/f_{i:04}.dat", i % 40),
+            size: small_bytes.len() as u64,
+            whole_check: None,
+            executable: false,
+            pieces: vec![PieceSpec {
+                url_path: format!("/p/{i}"),
+                range: None,
+                file_offset: 0,
+                wire_len: small_bytes.len() as u32,
+                plain_len: small_bytes.len() as u32,
+                decrypt: PieceDecrypt::None,
+                container: PieceContainer::Raw,
+                checks: Vec::new(),
+            }],
+        });
+    }
+    let t0 = Instant::now();
+    let sess_small = TransferSession::new(
+        TransferJobSpec {
+            op_id: "t1-small-2000".to_owned(),
+            dest_dir: dest_small.to_string_lossy().into_owned(),
+            state_dir: state_small.to_string_lossy().into_owned(),
+            sources: vec![test_source("mem", "https://mem.example", 10)],
+            files: small_files,
+            limits: fast_limits(2),
+        },
+        CancelToken::new(),
+    )
+    .unwrap();
+    let mut workers = Vec::new();
+    for _ in 0..8 {
+        let s = Arc::clone(&sess_small);
+        let b = small_bytes.clone();
+        workers.push(thread::spawn(move || {
+            s.run_worker(
+                fn_fetcher(move |_req, sink, _cancel| {
+                    sink.on_response(200, Some(b.len() as u64), None, None)?;
+                    sink.write(b.clone())
+                }),
+                Box::new(RecordingObserver::default()),
+            )
+        }));
+    }
+    for w in workers {
+        w.join().unwrap().unwrap();
+    }
+    let summary = sess_small.finish().unwrap();
+    let elapsed_ms = t0.elapsed().as_millis();
+    assert_eq!(summary.files, 2_000);
+    eprintln!(
+        "T-1 M4 Pro 2,000 small files (8 workers): {elapsed_ms} ms ({:.0} files/s)",
+        2_000_000.0 / (elapsed_ms.max(1) as f64)
+    );
+    // Previously 2,000 files on M4 Pro took ~25 seconds (81 files/s); with T-1 batched bitset + DirCaseCache it must be < 5 s!
+    assert!(elapsed_ms < 5_000, "T-1 small-file batching regressed: 2,000 files took {elapsed_ms} ms");
 }

@@ -65,6 +65,8 @@ fn make_itch_manifest(pk_hex: &str, wasm_bytes: &[u8]) -> PluginPackageManifest 
         capabilities: vec!["catalog".to_owned(), "install".to_owned(), "search".to_owned(), "feeds".to_owned()],
         max_memory_bytes: 8 * 1024 * 1024,
         max_fuel_per_call: 25_000_000,
+        min_host_protocol_version: 0,
+        allow_secret_read: false,
     }
 }
 
@@ -276,10 +278,10 @@ impl ByteFetcher for MockCdnFetcher {
         );
         if request.url.contains("expired-token") {
             *self.expired_hits.lock().unwrap() += 1;
-            sink.on_response(403, Some(0), None)?;
+            sink.on_response(403, Some(0), None, None)?;
             return Ok(());
         }
-        sink.on_response(200, Some(self.zip_bytes.len() as u64), None)?;
+        sink.on_response(200, Some(self.zip_bytes.len() as u64), None, None)?;
         sink.write(self.zip_bytes.clone())?;
         Ok(())
     }
@@ -510,7 +512,7 @@ fn plugin_id_traversal_publisher_pinning_and_session_trap_recovery() {
             Box::new(NoopFetcher),
         )
         .unwrap();
-    let cancel = Arc::new(CancelToken::new());
+    let cancel = CancelToken::new();
     // Call 1 (after InitEvent): spins and hits FuelExhausted -> poisons instance
     let err = session.sign_out(Arc::clone(&cancel)).unwrap_err();
     assert!(matches!(err, PluginRuntimeError::FuelExhausted { .. }), "expected FuelExhausted, got {err:?}");
@@ -608,7 +610,7 @@ fn real_itch_wasm_e2e_auth_catalog_install_403_refresh_and_offline_replay() {
             Box::new(ArcFetcher(Arc::clone(&fetcher))),
         )
         .unwrap();
-    let cancel = Arc::new(CancelToken::new());
+    let cancel = CancelToken::new();
 
     // 1. Unauthenticated initially; wrong API key rolls back vault cleanly!
     assert!(!session.status().ready);
@@ -732,4 +734,225 @@ fn real_itch_wasm_e2e_auth_catalog_install_403_refresh_and_offline_replay() {
     assert!(cold_detail.owned, "cold-session GetGame must lazily load owned-keys for paid game");
     assert_eq!(cold_detail.variants.len(), 1);
     assert_eq!(cold_detail.variants[0].id, "801");
+}
+
+/// Minimal zero-import Wasm module that returns an empty batch on `InitEvent` (call 0)
+/// and returns a fixed `payload_bytes` buffer on call 1 (and empty batch on call >= 2).
+fn wasm_emit_batch_on_second_call(payload_bytes: &[u8]) -> Vec<u8> {
+    assert!(payload_bytes.len() < 120, "helper uses single-byte LEB128 length");
+    let data_offset: u32 = 1024;
+    let packed = amphora_plugin_proto::pack_ptr_len(data_offset, payload_bytes.len() as u32);
+
+    let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    let types =
+        vec![0x03, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7e];
+    push_section(&mut out, 1, &types);
+    push_section(&mut out, 3, &[0x03, 0x00, 0x01, 0x02]);
+    push_section(&mut out, 5, &[0x01, 0x00, 0x01]);
+    // Mutable global 0 (i32) = 0
+    push_section(&mut out, 6, &[0x01, 0x7f, 0x01, 0x41, 0x00, 0x0b]);
+    let mut exports = vec![0x04];
+    push_export(&mut exports, "memory", 0x02, 0);
+    push_export(&mut exports, "amphora_alloc", 0x00, 0);
+    push_export(&mut exports, "amphora_dealloc", 0x00, 1);
+    push_export(&mut exports, "amphora_handle", 0x00, 2);
+    push_section(&mut out, 7, &exports);
+
+    // Code:
+    // func 0 (alloc): i32.const 2048; end
+    // func 1 (dealloc): end
+    // func 2 (handle):
+    //   local 0 (i32) = global 0
+    //   global 0 = local 0 + 1
+    //   if local 0 == 1 { return i64.const packed } else { return i64.const 0 }
+    let mut handle_body = vec![
+        0x01, 0x01, 0x7f, // 1 local of type i32
+        0x23, 0x00, // global.get 0
+        0x22, 0x02, // local.tee 2 (params are 0, 1)
+        0x41, 0x01, // i32.const 1
+        0x6a, // i32.add
+        0x24, 0x00, // global.set 0
+        0x20, 0x02, // local.get 2
+        0x41, 0x01, // i32.const 1
+        0x46, // i32.eq
+        0x04, 0x7e, // if (result i64)
+        0x42, // i64.const (signed LEB128)
+    ];
+    push_sleb128_i64(&mut handle_body, packed as i64);
+    handle_body.extend_from_slice(&[
+        0x05, // else
+        0x42, 0x00, // i64.const 0
+        0x0b, // end if
+        0x0b, // end func
+    ]);
+
+    let mut code = vec![0x03];
+    // i32.const 2048 -> 0x41 0x80 0x10
+    push_body(&mut code, &[0x00, 0x41, 0x80, 0x10, 0x0b]);
+    push_body(&mut code, &[0x00, 0x0b]);
+    push_body(&mut code, &handle_body);
+    push_section(&mut out, 10, &code);
+
+    // Data section (id 11): active segment at mem 0, offset 1024 (0x41 0x80 0x08 0x0b)
+    let mut data = vec![0x01, 0x00, 0x41, 0x80, 0x08, 0x0b, payload_bytes.len() as u8];
+    data.extend_from_slice(payload_bytes);
+    push_section(&mut out, 11, &data);
+    out
+}
+
+fn push_sleb128_i64(out: &mut Vec<u8>, mut val: i64) {
+    loop {
+        let mut byte = (val & 0x7f) as u8;
+        val >>= 7;
+        let done = (val == 0 && (byte & 0x40) == 0) || (val == -1 && (byte & 0x40) != 0);
+        if !done {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if done {
+            break;
+        }
+    }
+}
+
+#[test]
+fn step0_protocol_version_negotiation_allow_secret_read_and_recalibrated_limits() {
+    use prost::Message as _;
+
+    let (sk, pk_hex) = test_signing_key(77);
+
+    // 1. min_host_protocol_version > HOST_PROTOCOL_VERSION rejected; recalibrated 128 MiB / 25B limits accepted.
+    let mut m = make_itch_manifest(&pk_hex, &wasm_infinite_loop());
+    m.max_memory_bytes = 128 * 1024 * 1024;
+    m.max_fuel_per_call = 25_000_000_000;
+    m.min_host_protocol_version = amphora_plugin_proto::HOST_PROTOCOL_VERSION;
+    m.validate_fields().expect("recalibrated 128 MiB / 25B limits and matching protocol version must pass");
+
+    m.min_host_protocol_version = amphora_plugin_proto::HOST_PROTOCOL_VERSION + 1;
+    assert!(matches!(m.validate_fields(), Err(PluginRuntimeError::InvalidManifest { .. })));
+
+    m.min_host_protocol_version = 1;
+    m.max_memory_bytes = 128 * 1024 * 1024 + 65_536;
+    assert!(matches!(m.validate_fields(), Err(PluginRuntimeError::InvalidManifest { .. })));
+
+    m.max_memory_bytes = 128 * 1024 * 1024;
+    m.max_fuel_per_call = 25_000_000_001;
+    assert!(matches!(m.validate_fields(), Err(PluginRuntimeError::InvalidManifest { .. })));
+
+    struct NoopHttp;
+    impl PluginHttpClient for NoopHttp {
+        fn send(&self, _: PluginHttpRequest, _: Arc<CancelToken>) -> Result<PluginHttpResponse, PluginRuntimeError> {
+            Ok(PluginHttpResponse { status: 200, headers: Vec::new(), body: Vec::new(), error: None })
+        }
+    }
+    struct NoopFetcher;
+    impl ByteFetcher for NoopFetcher {
+        fn fetch(&self, _: FetchRequest, _: Arc<TransferStreamSink>, _: Arc<CancelToken>) -> Result<(), TransferError> {
+            Ok(())
+        }
+    }
+
+    // 2. SecretGet is strictly rejected when allow_secret_read == false, and succeeds when allow_secret_read == true!
+    let secret_get_batch = amphora_plugin_proto::PluginEffectBatch {
+        effects: vec![
+            amphora_plugin_proto::PluginEffect::new(amphora_plugin_proto::PluginEffectPayload::SecretPut(
+                amphora_plugin_proto::SecretPutEffect { slot: "api_key".to_owned(), value: "tok-123".to_owned() },
+            )),
+            amphora_plugin_proto::PluginEffect::new(amphora_plugin_proto::PluginEffectPayload::SecretGet(
+                amphora_plugin_proto::SecretGetEffect { req_id: 1, slot: "api_key".to_owned() },
+            )),
+        ],
+    }
+    .encode_to_vec();
+    let wasm_secret = wasm_emit_batch_on_second_call(&secret_get_batch);
+
+    let tmp_deny = TempDir::new().unwrap();
+    let rt_deny = WasmPluginRuntime::new(tmp_deny.path().to_string_lossy().into_owned(), false);
+    let mut m_deny = make_itch_manifest(&pk_hex, &wasm_secret);
+    m_deny.allow_secret_read = false;
+    let (j_deny, s_deny) = sign_manifest(&sk, &m_deny);
+    rt_deny.install_package(j_deny, s_deny, wasm_secret.clone(), vec![pk_hex.clone()]).unwrap();
+    let sess_deny = rt_deny
+        .open_session(
+            PluginSessionConfig {
+                plugin_id: "io.itch".to_owned(),
+                locale: "en-US".to_owned(),
+                api_base_override: None,
+                record_transcript: false,
+            },
+            Box::new(NoopHttp),
+            Box::new(InMemoryVault::default()),
+            Box::new(NoopFetcher),
+        )
+        .unwrap();
+    let deny_err = sess_deny.sign_out(CancelToken::new()).unwrap_err();
+    assert!(
+        matches!(deny_err, PluginRuntimeError::PermissionDenied { .. }),
+        "SecretGet without allow_secret_read must be rejected, got {deny_err:?}"
+    );
+
+    let tmp_allow = TempDir::new().unwrap();
+    let rt_allow = WasmPluginRuntime::new(tmp_allow.path().to_string_lossy().into_owned(), false);
+    let mut m_allow = make_itch_manifest(&pk_hex, &wasm_secret);
+    m_allow.allow_secret_read = true;
+    let (j_allow, s_allow) = sign_manifest(&sk, &m_allow);
+    let summary = rt_allow.install_package(j_allow, s_allow, wasm_secret, vec![pk_hex.clone()]).unwrap();
+    assert!(summary.allow_secret_read);
+    let vault = Arc::new(InMemoryVault::default());
+    struct SharedVault(Arc<InMemoryVault>);
+    impl PluginSecretVault for SharedVault {
+        fn get_secret(&self, s: String, k: String) -> Result<Option<String>, PluginRuntimeError> {
+            self.0.get_secret(s, k)
+        }
+        fn set_secret(&self, s: String, k: String, v: String) -> Result<(), PluginRuntimeError> {
+            self.0.set_secret(s, k, v)
+        }
+        fn delete_secret(&self, s: String, k: String) -> Result<(), PluginRuntimeError> {
+            self.0.delete_secret(s, k)
+        }
+    }
+    let sess_allow = rt_allow
+        .open_session(
+            PluginSessionConfig {
+                plugin_id: "io.itch".to_owned(),
+                locale: "en-US".to_owned(),
+                api_base_override: None,
+                record_transcript: false,
+            },
+            Box::new(NoopHttp),
+            Box::new(SharedVault(Arc::clone(&vault))),
+            Box::new(NoopFetcher),
+        )
+        .unwrap();
+    sess_allow.sign_out(CancelToken::new()).expect("SecretPut + SecretGet with allow_secret_read must succeed");
+    assert_eq!(vault.get_raw(&m_allow.vault_scope(), "api_key").as_deref(), Some("tok-123"));
+
+    // 3. Unknown / empty PluginEffect payload MUST fail with ProtocolError (never silently skipped — Fable P-5).
+    let empty_eff_batch =
+        amphora_plugin_proto::PluginEffectBatch { effects: vec![amphora_plugin_proto::PluginEffect { payload: None }] }
+            .encode_to_vec();
+    let wasm_unknown = wasm_emit_batch_on_second_call(&empty_eff_batch);
+    let tmp_unk = TempDir::new().unwrap();
+    let rt_unk = WasmPluginRuntime::new(tmp_unk.path().to_string_lossy().into_owned(), false);
+    let m_unk = make_itch_manifest(&pk_hex, &wasm_unknown);
+    let (j_unk, s_unk) = sign_manifest(&sk, &m_unk);
+    rt_unk.install_package(j_unk, s_unk, wasm_unknown, vec![pk_hex]).unwrap();
+    let sess_unk = rt_unk
+        .open_session(
+            PluginSessionConfig {
+                plugin_id: "io.itch".to_owned(),
+                locale: "en-US".to_owned(),
+                api_base_override: None,
+                record_transcript: false,
+            },
+            Box::new(NoopHttp),
+            Box::new(InMemoryVault::default()),
+            Box::new(NoopFetcher),
+        )
+        .unwrap();
+    let unk_err = sess_unk.sign_out(CancelToken::new()).unwrap_err();
+    assert!(
+        matches!(unk_err, PluginRuntimeError::ProtocolError { .. }),
+        "unknown/empty effect payload must fail with ProtocolError, got {unk_err:?}"
+    );
 }

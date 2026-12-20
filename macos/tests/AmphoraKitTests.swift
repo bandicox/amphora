@@ -925,7 +925,7 @@ struct AmphoraKitTests {
             _ = try runArchiveJob(
                 spec: ArchiveJobSpec(
                     opId: "macos-redir-block",
-                    sources: [TransferSource(id: "s", baseUrl: "\(baseUrl)/itch/redir-evil", headers: [], weight: 10)],
+                    sources: [TransferSource(id: "s", baseUrl: "\(baseUrl)/itch/redir-evil", urlQuery: "", headers: [], weight: 10)],
                     urlPath: "",
                     partPath: workDir.appendingPathComponent("redir.part").path,
                     destDir: workDir.appendingPathComponent("redir-out").path,
@@ -985,7 +985,7 @@ struct AmphoraKitTests {
         let archiveSummary = try runArchiveJob(
             spec: ArchiveJobSpec(
                 opId: "macos-stage-t-archive",
-                sources: [TransferSource(id: "local", baseUrl: baseUrl, headers: [], weight: 10)],
+                sources: [TransferSource(id: "local", baseUrl: baseUrl, urlQuery: "", headers: [], weight: 10)],
                 urlPath: "/files/stage-t-game.tar.xz",
                 partPath: archivePart.path,
                 destDir: archiveDest.path,
@@ -1051,7 +1051,7 @@ struct AmphoraKitTests {
                 opId: "macos-stage-t-chunks",
                 destDir: chunkDest.path,
                 stateDir: chunkState.path,
-                sources: [TransferSource(id: "local", baseUrl: baseUrl, headers: [], weight: 10)],
+                sources: [TransferSource(id: "local", baseUrl: baseUrl, urlQuery: "", headers: [], weight: 10)],
                 files: [
                     FileItemSpec(
                         relPath: "Game/content.pak",
@@ -1098,7 +1098,7 @@ struct AmphoraKitTests {
         do {
             _ = try downloadFile(
                 spec: FileDownloadSpec(
-                    sources: [TransferSource(id: "local", baseUrl: baseUrl, headers: [], weight: 10)],
+                    sources: [TransferSource(id: "local", baseUrl: baseUrl, urlQuery: "", headers: [], weight: 10)],
                     urlPath: "/stall",
                     partPath: stallPart.path,
                     expectedSize: 4096,
@@ -1127,7 +1127,7 @@ struct AmphoraKitTests {
         let redirOkPart = workDir.appendingPathComponent("t-redir-ok.part")
         _ = try downloadFile(
             spec: FileDownloadSpec(
-                sources: [TransferSource(id: "local", baseUrl: baseUrl, headers: [], weight: 10)],
+                sources: [TransferSource(id: "local", baseUrl: baseUrl, urlQuery: "", headers: [], weight: 10)],
                 urlPath: "/redirect-local/files/stage-t-game.tar.xz",
                 partPath: redirOkPart.path,
                 expectedSize: UInt64(archiveBytes.count),
@@ -1152,7 +1152,7 @@ struct AmphoraKitTests {
         do {
             _ = try downloadFile(
                 spec: FileDownloadSpec(
-                    sources: [TransferSource(id: "local", baseUrl: baseUrl, headers: [], weight: 10)],
+                    sources: [TransferSource(id: "local", baseUrl: baseUrl, urlQuery: "", headers: [], weight: 10)],
                     urlPath: "/redirect-to-http",
                     partPath: redirBadPart.path,
                     expectedSize: 16,

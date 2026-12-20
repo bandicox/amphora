@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use amphora_plugin_proto::{
-    ArchiveFormatKind, AuthSubmittedEvent, CancelOperationEvent, ErrorCode, GetGameEvent, InitEvent, InstalledFile,
-    KeyValue, KvValueEvent, ListFeedGamesEvent, ListGamesEvent, PluginEffectBatch, PluginEffectPayload, PluginEvent,
-    PluginEventPayload, PluginGame, PluginLaunchTarget, RunArchiveJobEffect, SearchGamesEvent, SecretStatusEvent,
-    SignOutEvent, SourceAuthExpiredEvent, StartAuthEvent, StartInstallEvent, TransferDoneEvent,
+    ArchiveFormatKind, AuthSubmittedEvent, CancelOperationEvent, ErrorCode, GetGameEvent, HOST_PROTOCOL_VERSION,
+    InitEvent, InstalledFile, KeyValue, KvValueEvent, ListFeedGamesEvent, ListGamesEvent, PluginEffectBatch,
+    PluginEffectPayload, PluginEvent, PluginEventPayload, PluginGame, PluginLaunchTarget, RunArchiveJobEffect,
+    SearchGamesEvent, SecretStatusEvent, SecretValueEvent, SignOutEvent, SourceAuthExpiredEvent, StartAuthEvent,
+    StartInstallEvent, TransferDoneEvent,
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
@@ -28,14 +29,15 @@ use crate::plugin::storage::{PluginOpRecord, PluginOpState, PluginStorage, Scope
 use crate::transfer::archive_job::run_archive_job_internal;
 use crate::transfer::model::{
     ArchiveFormat, ArchiveJobSpec, ByteFetcher, DigestAlgorithm, FetchRequest, PieceCheck, TransferError,
-    TransferLimits, TransferObserver, TransferProgress, TransferSource, TransferStreamSink,
+    TransferLimits, TransferObserver, TransferProgress, TransferSource, TransferStreamSink, build_request_url,
 };
 
 const MAX_EFFECT_STEPS: usize = 256;
 const MAX_EFFECTS_PER_BATCH: usize = 32;
 const MAX_AUTH_REFRESH_STEPS: usize = 16;
 const MAX_AUTH_REFRESH_EFFECTS: usize = 32;
-const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SECRET_PUT_BYTES: usize = 64 * 1024;
 const MAX_SCANNED_FILES: usize = 8_192;
 const DEFAULT_ARCHIVE_MAX_FILES: u64 = 50_000;
 const DEFAULT_ARCHIVE_MAX_EXTRACTED: u64 = 64 * 1024 * 1024 * 1024; // 64 GiB cap
@@ -107,6 +109,8 @@ pub struct InstalledPluginSummary {
     pub capabilities: Vec<String>,
     pub max_memory_bytes: u32,
     pub max_fuel_per_call: u64,
+    pub min_host_protocol_version: u32,
+    pub allow_secret_read: bool,
 }
 
 impl From<&PluginPackageManifest> for InstalledPluginSummary {
@@ -127,6 +131,8 @@ impl From<&PluginPackageManifest> for InstalledPluginSummary {
             capabilities: m.capabilities.clone(),
             max_memory_bytes: m.max_memory_bytes,
             max_fuel_per_call: m.max_fuel_per_call,
+            min_host_protocol_version: m.min_host_protocol_version,
+            allow_secret_read: m.allow_secret_read,
         }
     }
 }
@@ -164,6 +170,8 @@ pub struct PluginAuthPrompt {
     pub help_url: Option<String>,
     pub help_label: Option<String>,
     pub fields: Vec<PluginAuthFieldInfo>,
+    pub qr_url: Option<String>,
+    pub allow_updates: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -451,6 +459,8 @@ impl WasmPluginRuntime {
                 capabilities: Vec::new(),
                 max_memory_bytes: 65536,
                 max_fuel_per_call: 1,
+                min_host_protocol_version: 0,
+                allow_secret_read: false,
             };
             let _ = validate_plugin_url(base, &dummy, true)?;
         }
@@ -497,8 +507,12 @@ impl WasmPluginRuntime {
 
         let cancel = Arc::new(CancelToken::new());
         let _op_guard = session.core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let init_ev =
-            PluginEvent::new(PluginEventPayload::Init(InitEvent { locale, api_base_override: init_api_base }));
+        let init_ev = make_event(PluginEventPayload::Init(InitEvent {
+            locale,
+            api_base_override: init_api_base,
+            host_protocol_version: HOST_PROTOCOL_VERSION,
+            rng_seed: generate_rng_seed(),
+        }));
         session.core.drive_until_idle(init_ev, &cancel)?;
         drop(_op_guard);
         Ok(session)
@@ -588,7 +602,7 @@ impl WasmPluginSession {
         let _op_guard = self.core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.core.ensure_healthy_instance(&cancel)?;
         let op_id = self.core.next_op_id("auth");
-        let ev = PluginEvent::new(PluginEventPayload::StartAuth(StartAuthEvent { op_id: op_id.clone() }));
+        let ev = make_event(PluginEventPayload::StartAuth(StartAuthEvent { op_id: op_id.clone() }));
         match self.core.drive_operation(&op_id, ev, None, &cancel)? {
             OpResult::AuthPrompt(prompt) => Ok(prompt),
             _ => Err(PluginRuntimeError::ProtocolError { reason: "StartAuth did not yield PromptAuth".to_owned() }),
@@ -638,7 +652,7 @@ impl WasmPluginSession {
             }
         }
 
-        let ev = PluginEvent::new(PluginEventPayload::AuthSubmitted(AuthSubmittedEvent {
+        let ev = make_event(PluginEventPayload::AuthSubmitted(AuthSubmittedEvent {
             op_id: op_id.clone(),
             fields: fields.into_iter().map(|kv| KeyValue { key: kv.key, value: kv.value }).collect(),
             saved_secret_slots: saved_slots,
@@ -663,7 +677,7 @@ impl WasmPluginSession {
         let _op_guard = self.core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.core.ensure_healthy_instance(&cancel)?;
         let op_id = self.core.next_op_id("signout");
-        let ev = PluginEvent::new(PluginEventPayload::SignOut(SignOutEvent { op_id: op_id.clone() }));
+        let ev = make_event(PluginEventPayload::SignOut(SignOutEvent { op_id: op_id.clone() }));
         let _ = self.core.drive_operation(&op_id, ev, None, &cancel)?;
         Ok(self.status())
     }
@@ -677,7 +691,7 @@ impl WasmPluginSession {
         let _op_guard = self.core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.core.ensure_healthy_instance(&cancel)?;
         let op_id = self.core.next_op_id("list");
-        let ev = PluginEvent::new(PluginEventPayload::ListGames(ListGamesEvent {
+        let ev = make_event(PluginEventPayload::ListGames(ListGamesEvent {
             op_id: op_id.clone(),
             page_token: page_token.unwrap_or_default(),
             page_size: page_size.clamp(1, 100),
@@ -698,7 +712,7 @@ impl WasmPluginSession {
         let _op_guard = self.core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.core.ensure_healthy_instance(&cancel)?;
         let op_id = self.core.next_op_id("search");
-        let ev = PluginEvent::new(PluginEventPayload::SearchGames(SearchGamesEvent {
+        let ev = make_event(PluginEventPayload::SearchGames(SearchGamesEvent {
             op_id: op_id.clone(),
             query,
             page_token: page_token.unwrap_or_default(),
@@ -720,7 +734,7 @@ impl WasmPluginSession {
         let _op_guard = self.core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.core.ensure_healthy_instance(&cancel)?;
         let op_id = self.core.next_op_id("feed");
-        let ev = PluginEvent::new(PluginEventPayload::ListFeedGames(ListFeedGamesEvent {
+        let ev = make_event(PluginEventPayload::ListFeedGames(ListFeedGamesEvent {
             op_id: op_id.clone(),
             feed_id,
             page_token: page_token.unwrap_or_default(),
@@ -742,7 +756,7 @@ impl WasmPluginSession {
         let _op_guard = self.core.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.core.ensure_healthy_instance(&cancel)?;
         let op_id = self.core.next_op_id("game");
-        let ev = PluginEvent::new(PluginEventPayload::GetGame(GetGameEvent { op_id: op_id.clone(), source_game_id }));
+        let ev = make_event(PluginEventPayload::GetGame(GetGameEvent { op_id: op_id.clone(), source_game_id }));
         match self.core.drive_operation(&op_id, ev, None, &cancel)? {
             OpResult::GameDetail(game) => Ok(game),
             _ => Err(PluginRuntimeError::ProtocolError { reason: "GetGame did not yield GameDetail".to_owned() }),
@@ -800,7 +814,7 @@ impl WasmPluginSession {
         storage.upsert_op(op_record.clone())?;
 
         let existing_files = if req.installed_token.is_some() { scan_installed_files(&game_dir)? } else { Vec::new() };
-        let ev = PluginEvent::new(PluginEventPayload::StartInstall(StartInstallEvent {
+        let ev = make_event(PluginEventPayload::StartInstall(StartInstallEvent {
             op_id: op_id.clone(),
             source_game_id: req.source_game_id.clone(),
             variant_id: req.variant_id.clone(),
@@ -945,9 +959,11 @@ impl SessionCore {
             cell.instance = fresh;
             cell.recorded_turns.clear();
         }
-        let init_ev = PluginEvent::new(PluginEventPayload::Init(InitEvent {
+        let init_ev = make_event(PluginEventPayload::Init(InitEvent {
             locale: self.init_locale.clone(),
             api_base_override: self.init_api_base_override.clone(),
+            host_protocol_version: HOST_PROTOCOL_VERSION,
+            rng_seed: generate_rng_seed(),
         }));
         self.drive_until_idle(init_ev, cancel)
     }
@@ -983,7 +999,7 @@ impl SessionCore {
         }
         let poisoned = self.sandbox.lock().unwrap_or_else(|e| e.into_inner()).instance.is_poisoned();
         if !poisoned {
-            let _ = self.step_wasm(&PluginEvent::new(PluginEventPayload::CancelOperation(CancelOperationEvent {
+            let _ = self.step_wasm(&make_event(PluginEventPayload::CancelOperation(CancelOperationEvent {
                 op_id: op_id.to_owned(),
             })));
         }
@@ -1028,7 +1044,9 @@ impl SessionCore {
             let mut terminal: Option<Result<OpResult, PluginRuntimeError>> = None;
             for effect in batch.effects {
                 let Some(payload) = effect.payload else {
-                    continue;
+                    return Err(PluginRuntimeError::ProtocolError {
+                        reason: "plugin emitted an empty or unrecognized effect payload".to_owned(),
+                    });
                 };
                 total_effects += 1;
                 if total_effects > MAX_EFFECT_STEPS {
@@ -1042,8 +1060,14 @@ impl SessionCore {
                     payload,
                     PluginEffectPayload::KvGet(_)
                         | PluginEffectPayload::SecretCheck(_)
+                        | PluginEffectPayload::SecretGet(_)
                         | PluginEffectPayload::HttpRequest(_)
                         | PluginEffectPayload::RunArchiveJob(_)
+                        | PluginEffectPayload::RunTransferJob(_)
+                        | PluginEffectPayload::WsConnect(_)
+                        | PluginEffectPayload::WsSend(_)
+                        | PluginEffectPayload::WsClose(_)
+                        | PluginEffectPayload::SetTimer(_)
                 );
                 if terminal.is_some() && is_async {
                     return Err(PluginRuntimeError::ProtocolError {
@@ -1070,7 +1094,7 @@ impl SessionCore {
                             let cell = self.sandbox.lock().unwrap_or_else(|e| e.into_inner());
                             cell.kv.get(&req.key).map(|b| b.to_vec())
                         };
-                        queue.push_back(PluginEvent::new(PluginEventPayload::KvValue(KvValueEvent {
+                        queue.push_back(make_event(PluginEventPayload::KvValue(KvValueEvent {
                             req_id: req.req_id,
                             key: req.key,
                             found: found.is_some(),
@@ -1092,7 +1116,7 @@ impl SessionCore {
                             });
                         }
                         let exists = self.vault.get_secret(self.manifest.vault_scope(), req.slot.clone())?.is_some();
-                        queue.push_back(PluginEvent::new(PluginEventPayload::SecretStatus(SecretStatusEvent {
+                        queue.push_back(make_event(PluginEventPayload::SecretStatus(SecretStatusEvent {
                             req_id: req.req_id,
                             slot: req.slot,
                             exists,
@@ -1106,6 +1130,44 @@ impl SessionCore {
                         }
                         self.vault.delete_secret(self.manifest.vault_scope(), req.slot)?;
                     }
+                    PluginEffectPayload::SecretPut(req) => {
+                        if !self.manifest.has_secret_slot(&req.slot) {
+                            return Err(PluginRuntimeError::PermissionDenied {
+                                reason: format!("undeclared secret slot '{}'", req.slot),
+                            });
+                        }
+                        if req.value.is_empty()
+                            || req.value.len() > MAX_SECRET_PUT_BYTES
+                            || req.value.bytes().any(|b| b == 0)
+                        {
+                            return Err(PluginRuntimeError::ProtocolError {
+                                reason: format!("invalid SecretPut payload for slot '{}'", req.slot),
+                            });
+                        }
+                        self.vault.set_secret(self.manifest.vault_scope(), req.slot, req.value)?;
+                    }
+                    PluginEffectPayload::SecretGet(req) => {
+                        if !self.manifest.allow_secret_read {
+                            return Err(PluginRuntimeError::PermissionDenied {
+                                reason: format!(
+                                    "plugin '{}' requested SecretGet without manifest allowSecretRead",
+                                    self.manifest.plugin_id
+                                ),
+                            });
+                        }
+                        if !self.manifest.has_secret_slot(&req.slot) {
+                            return Err(PluginRuntimeError::PermissionDenied {
+                                reason: format!("undeclared secret slot '{}'", req.slot),
+                            });
+                        }
+                        let val = self.vault.get_secret(self.manifest.vault_scope(), req.slot.clone())?;
+                        queue.push_back(make_event(PluginEventPayload::SecretValue(SecretValueEvent {
+                            req_id: req.req_id,
+                            slot: req.slot,
+                            found: val.is_some(),
+                            value: val.unwrap_or_default(),
+                        })));
+                    }
                     PluginEffectPayload::HttpRequest(req) => {
                         let resp_ev = match self.execute_http_request(req, cancel) {
                             Ok(r) => r,
@@ -1115,7 +1177,7 @@ impl SessionCore {
                             }
                             Err(e) => return Err(e),
                         };
-                        queue.push_back(PluginEvent::new(PluginEventPayload::HttpResponse(resp_ev)));
+                        queue.push_back(make_event(PluginEventPayload::HttpResponse(resp_ev)));
                     }
                     PluginEffectPayload::PromptAuth(prompt) => {
                         if terminal.is_some() {
@@ -1143,6 +1205,8 @@ impl SessionCore {
                                     advanced: f.advanced,
                                 })
                                 .collect(),
+                            qr_url: non_empty(prompt.qr_url),
+                            allow_updates: prompt.allow_updates,
                         })));
                     }
                     PluginEffectPayload::CatalogPageResult(page) => {
@@ -1185,7 +1249,20 @@ impl SessionCore {
                             }
                             Err(e) => return Err(e),
                         };
-                        queue.push_back(PluginEvent::new(PluginEventPayload::TransferDone(done_ev)));
+                        queue.push_back(make_event(PluginEventPayload::TransferDone(done_ev)));
+                    }
+                    PluginEffectPayload::RunTransferJob(_) => {
+                        return Err(PluginRuntimeError::ProtocolError {
+                            reason: "RunTransferJob is not yet wired in this runtime build".to_owned(),
+                        });
+                    }
+                    PluginEffectPayload::WsConnect(_)
+                    | PluginEffectPayload::WsSend(_)
+                    | PluginEffectPayload::WsClose(_)
+                    | PluginEffectPayload::SetTimer(_) => {
+                        return Err(PluginRuntimeError::ProtocolError {
+                            reason: "WebSocket/Timer effects require the Step 1 async event-delivery driver".to_owned(),
+                        });
                     }
                     PluginEffectPayload::UpdateTransferSource(_) => {
                         return Err(PluginRuntimeError::ProtocolError {
@@ -1436,6 +1513,7 @@ impl SessionCore {
             sources: vec![TransferSource {
                 id: "primary".to_owned(),
                 base_url: job.url.clone(),
+                url_query: String::new(),
                 headers: Vec::new(),
                 weight: 10,
             }],
@@ -1505,7 +1583,7 @@ impl SessionCore {
         cancel: &Arc<CancelToken>,
     ) -> Option<TransferSource> {
         let mut queue = VecDeque::new();
-        queue.push_back(PluginEvent::new(PluginEventPayload::SourceAuthExpired(SourceAuthExpiredEvent {
+        queue.push_back(make_event(PluginEventPayload::SourceAuthExpired(SourceAuthExpiredEvent {
             op_id: op_id.to_owned(),
             source_id: source_id.to_owned(),
         })));
@@ -1521,9 +1599,7 @@ impl SessionCore {
             }
             let mut updated_source: Option<TransferSource> = None;
             for eff in batch.effects {
-                let Some(payload) = eff.payload else {
-                    continue;
-                };
+                let payload = eff.payload?;
                 total_effects += 1;
                 if total_effects > MAX_AUTH_REFRESH_EFFECTS {
                     return None;
@@ -1551,7 +1627,7 @@ impl SessionCore {
                             let cell = self.sandbox.lock().unwrap_or_else(|e| e.into_inner());
                             cell.kv.get(&req.key).map(|b| b.to_vec())
                         };
-                        queue.push_back(PluginEvent::new(PluginEventPayload::KvValue(KvValueEvent {
+                        queue.push_back(make_event(PluginEventPayload::KvValue(KvValueEvent {
                             req_id: req.req_id,
                             key: req.key,
                             found: found.is_some(),
@@ -1572,7 +1648,7 @@ impl SessionCore {
                         }
                         let exists =
                             self.vault.get_secret(self.manifest.vault_scope(), req.slot.clone()).ok()?.is_some();
-                        queue.push_back(PluginEvent::new(PluginEventPayload::SecretStatus(SecretStatusEvent {
+                        queue.push_back(make_event(PluginEventPayload::SecretStatus(SecretStatusEvent {
                             req_id: req.req_id,
                             slot: req.slot,
                             exists,
@@ -1589,15 +1665,17 @@ impl SessionCore {
                             return None;
                         }
                         let resp = self.execute_http_request(req, cancel).ok()?;
-                        queue.push_back(PluginEvent::new(PluginEventPayload::HttpResponse(resp)));
+                        queue.push_back(make_event(PluginEventPayload::HttpResponse(resp)));
                     }
                     PluginEffectPayload::UpdateTransferSource(upd) => {
                         if upd.op_id == op_id
                             && validate_plugin_url(&upd.url, &self.manifest, self.allow_loopback_test).is_ok()
+                            && build_request_url(&upd.url, "", &upd.url_query).is_ok()
                         {
                             updated_source = Some(TransferSource {
                                 id: upd.source_id,
                                 base_url: upd.url,
+                                url_query: upd.url_query,
                                 headers: Vec::new(),
                                 weight: 10,
                             });
@@ -1746,6 +1824,16 @@ fn validate_prompt_auth(
         if !ok {
             return Err(PluginRuntimeError::PermissionDenied {
                 reason: format!("PromptAuth help_url '{}' must use https://", prompt.help_url),
+            });
+        }
+    }
+    if !prompt.qr_url.trim().is_empty() {
+        let parsed = parse_url_parts(&prompt.qr_url)?;
+        let ok = parsed.scheme == "https"
+            || (allow_loopback_test && parsed.scheme == "http" && is_strict_loopback_host(&parsed.host));
+        if !ok {
+            return Err(PluginRuntimeError::PermissionDenied {
+                reason: format!("PromptAuth qr_url '{}' must use https://", prompt.qr_url),
             });
         }
     }
@@ -1962,4 +2050,34 @@ fn validate_launch_targets(
 
 fn now_epoch_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn make_event(payload: PluginEventPayload) -> PluginEvent {
+    PluginEvent::with_timestamp(payload, now_epoch_ms().max(0) as u64)
+}
+
+fn generate_rng_seed() -> Vec<u8> {
+    let mut seed = [0u8; 32];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = fs::File::open("/dev/urandom")
+            && f.read_exact(&mut seed).is_ok()
+        {
+            return seed.to_vec();
+        }
+    }
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(now_epoch_ms().to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    for i in 0..4u64 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(i);
+        hasher.update(h.finish().to_le_bytes());
+    }
+    hasher.finalize().to_vec()
 }

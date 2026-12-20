@@ -20,7 +20,7 @@ pub enum TransferError {
     #[error("invalid transfer spec: {reason}")]
     InvalidSpec { reason: String },
     #[error("HTTP {status}")]
-    HttpStatus { status: u16, retryable: bool, auth_expired: bool },
+    HttpStatus { status: u16, retryable: bool, auth_expired: bool, retry_after_secs: Option<u32> },
     #[error("invalid HTTP 206 Content-Range: {detail}")]
     InvalidContentRange { detail: String },
     #[error("unexpected HTTP 206 without Range request")]
@@ -99,6 +99,9 @@ impl ByteRange {
 pub struct TransferSource {
     pub id: String,
     pub base_url: String,
+    /// Optional query string suffix appended to every request URL (e.g. CDN auth token
+    /// `token=abc` or `?token=abc`); empty when unused (Stage E1 T-4).
+    pub url_query: String,
     pub headers: Vec<HeaderPair>,
     pub weight: u32,
 }
@@ -396,11 +399,11 @@ pub(crate) fn interruptible_sleep(duration: Duration, cancel: &CancelToken) -> R
     }
 }
 
-/// Validates and joins `source.base_url` with `url_path`.
-pub(crate) fn build_request_url(base_url: &str, url_path: &str) -> Result<String, TransferError> {
+/// Validates and joins `source.base_url`, `url_path`, and optional `url_query` suffix.
+pub(crate) fn build_request_url(base_url: &str, url_path: &str, url_query: &str) -> Result<String, TransferError> {
     let base = base_url.trim();
     let path = url_path.trim();
-    let full = if base.is_empty() {
+    let mut full = if base.is_empty() {
         path.to_owned()
     } else if path.is_empty() {
         base.to_owned()
@@ -411,6 +414,15 @@ pub(crate) fn build_request_url(base_url: &str, url_path: &str) -> Result<String
     } else {
         format!("{}/{}", base.trim_end_matches('/'), path.trim_start_matches('/'))
     };
+    let query = url_query.trim().trim_start_matches(['?', '&']);
+    if !query.is_empty() {
+        if query.bytes().any(|b| b <= 0x20 || b == 0x7F || b == b'#') {
+            return Err(TransferError::InvalidSpec { reason: format!("invalid url_query suffix: '{url_query}'") });
+        }
+        let sep = if full.contains('?') { '&' } else { '?' };
+        full.push(sep);
+        full.push_str(query);
+    }
     validate_transfer_url(&full)?;
     Ok(full)
 }
@@ -513,12 +525,13 @@ pub(crate) fn validate_content_range(
     Ok((start, end))
 }
 
-pub(crate) fn classify_http_status(status: u16) -> TransferError {
-    let auth_expired = status == 403;
+pub(crate) fn classify_http_status(status: u16, retry_after_secs: Option<u32>) -> TransferError {
+    // Both 401 and 403 trigger CDN/token credential refresh (Stage E1 T-4).
+    let auth_expired = status == 401 || status == 403;
     // 416 is handled explicitly by single-file resumable download (delete .part + retry from 0),
     // not as a generic retry on fixed-range chunk requests.
     let retryable = matches!(status, 408 | 429 | 500..=599);
-    TransferError::HttpStatus { status, retryable, auth_expired }
+    TransferError::HttpStatus { status, retryable, auth_expired, retry_after_secs }
 }
 
 pub(crate) fn check_disk_space(needed: u64, limits: &TransferLimits) -> Result<(), TransferError> {
@@ -745,6 +758,7 @@ impl TransferStreamSink {
         status: u16,
         content_length: Option<u64>,
         content_range: Option<String>,
+        retry_after_secs: Option<u32>,
     ) -> Result<(), TransferError> {
         if self.cancel.is_cancelled() {
             return Err(TransferError::Cancelled);
@@ -841,12 +855,12 @@ impl TransferStreamSink {
                     }
                     416 => {
                         st.delete_part_on_error = true;
-                        let err = classify_http_status(status);
+                        let err = classify_http_status(status, retry_after_secs);
                         st.recorded_error = Some(err.clone());
                         return Err(err);
                     }
                     _ => {
-                        let err = classify_http_status(status);
+                        let err = classify_http_status(status, retry_after_secs);
                         st.recorded_error = Some(err.clone());
                         return Err(err);
                     }
@@ -963,7 +977,7 @@ impl TransferStreamSink {
                         content_length
                     }
                     _ => {
-                        let err = classify_http_status(status);
+                        let err = classify_http_status(status, retry_after_secs);
                         st.recorded_error = Some(err.clone());
                         return Err(err);
                     }

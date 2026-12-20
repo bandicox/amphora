@@ -13,26 +13,70 @@ import build.amphora.core.TransferStreamSink
 import build.amphora.core.downloadFile
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /** The server answered, but not with the file. Not retried. */
 internal class HttpStatusException(val status: Int) : IOException("HTTP $status")
+
+/**
+ * Shared OkHttp 5 client and cooperative cancel watcher used by both Stage T
+ * [OkHttpByteFetcher] and Stage P/E1 [build.amphora.sdk.internal.plugin.OkHttpPluginHttpClient].
+ *
+ * Redirects and connection-failure retries are explicitly disabled at the OkHttp
+ * layer so `amphora-core` and our manual redirect validator retain deterministic
+ * control over domain allowlists, secret header stripping, and retry/failover budgets.
+ */
+internal object AmphoraOkHttp {
+    const val DEFAULT_CONNECT_TIMEOUT_MS = 20_000
+    const val DEFAULT_READ_TIMEOUT_MS = 30_000
+    const val CANCEL_POLL_MS = 50L
+
+    val sharedClient: OkHttpClient =
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
+            .dispatcher(
+                okhttp3.Dispatcher().apply {
+                    maxRequests = 64
+                    maxRequestsPerHost = 24
+                },
+            )
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(DEFAULT_CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(DEFAULT_READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .writeTimeout(DEFAULT_READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .build()
+
+    val cancelWatcher: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "amphora-http-cancel").apply { isDaemon = true }
+        }
+}
 
 /**
  * Thin Android host byte-fetcher adapter over `amphora-core` Stage T (`downloadFile`).
  *
  * All HTTP 206 `Content-Range` validation, written-byte ceilings, retry/backoff,
  * source failover, and resumable `.part` file accounting live in `amphora-core`;
- * this class only executes individual `HttpURLConnection` requests and bridges
- * coroutine cancellation to both `CancelToken` and the active socket.
+ * this class only executes individual OkHttp requests and bridges coroutine
+ * cancellation to both `CancelToken` and active calls.
  */
 internal class Downloader(
     private val userAgent: String,
@@ -57,7 +101,7 @@ internal class Downloader(
         }
 
         val cancelToken = CancelToken()
-        val fetcher = HttpUrlConnectionByteFetcher(userAgent)
+        val fetcher = OkHttpByteFetcher(userAgent)
         val observer =
             object : TransferObserver {
                 override fun onProgress(progress: TransferProgress) {
@@ -68,7 +112,16 @@ internal class Downloader(
             }
         val spec =
             FileDownloadSpec(
-                sources = listOf(TransferSource(id = "primary", baseUrl = "", headers = emptyList(), weight = 1u)),
+                sources =
+                listOf(
+                    TransferSource(
+                        id = "primary",
+                        baseUrl = "",
+                        urlQuery = "",
+                        headers = emptyList(),
+                        weight = 1u,
+                    ),
+                ),
                 urlPath = url,
                 partPath = dest.path,
                 expectedSize = size.toULong(),
@@ -109,32 +162,50 @@ internal class Downloader(
 }
 
 /**
- * Pure Android `HttpURLConnection` implementation of `amphora-core`'s [ByteFetcher].
- * Performs zero protocol validation, retry, or file I/O: every status, header,
- * and byte buffer is handed straight to `TransferStreamSink`.
+ * OkHttp 5 implementation of `amphora-core`'s [ByteFetcher] with HTTP/2 pooling,
+ * strict redirect domain validation, `Retry-After` forwarding, and 256 KiB JNA
+ * write coalescing (Stage E1 T-2) so fragmented TCP/TLS reads do not cross JNA
+ * 128+ times per 1 MiB chunk.
  */
-internal class HttpUrlConnectionByteFetcher(
+internal class OkHttpByteFetcher(
     private val userAgent: String,
-    private val connectTimeoutMs: Int = 20_000,
-    private val readTimeoutMs: Int = 30_000,
+    connectTimeoutMs: Int = AmphoraOkHttp.DEFAULT_CONNECT_TIMEOUT_MS,
+    readTimeoutMs: Int = AmphoraOkHttp.DEFAULT_READ_TIMEOUT_MS,
+    baseClient: OkHttpClient = AmphoraOkHttp.sharedClient,
 ) : ByteFetcher {
-    private val activeConns = ConcurrentHashMap.newKeySet<HttpURLConnection>()
+    private val client: OkHttpClient =
+        if (connectTimeoutMs == AmphoraOkHttp.DEFAULT_CONNECT_TIMEOUT_MS &&
+            readTimeoutMs == AmphoraOkHttp.DEFAULT_READ_TIMEOUT_MS
+        ) {
+            baseClient
+        } else {
+            baseClient.newBuilder()
+                .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .build()
+        }
+
+    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
+
+    /** Number of `TransferStreamSink.write` JNA crossings performed by this fetcher. */
+    internal val jnaWriteCount = AtomicLong(0L)
 
     fun cancelAll() {
-        for (conn in activeConns) {
-            runCatching { conn.disconnect() }
+        for (call in activeCalls) {
+            runCatching { call.cancel() }
         }
     }
 
     override fun fetch(request: FetchRequest, sink: TransferStreamSink, cancel: CancelToken) {
         if (cancel.isCancelled()) throw TransferException.Cancelled()
+        if (request.url.contains('\\')) {
+            throw TransferException.InvalidSpec("Disallowed transfer URL: ${request.url}")
+        }
         var currentUrl =
-            try {
-                URL(request.url)
-            } catch (e: Exception) {
-                throw TransferException.InvalidSpec("Invalid URL: ${request.url}")
-            }
+            request.url.toHttpUrlOrNull()
+                ?: throw TransferException.InvalidSpec("Invalid URL: ${request.url}")
         validateTransferUrl(
+            rawUrl = request.url,
             url = currentUrl,
             previousScheme = null,
             allowedDomains = request.allowedDomains,
@@ -145,77 +216,109 @@ internal class HttpUrlConnectionByteFetcher(
 
         while (true) {
             if (cancel.isCancelled()) throw TransferException.Cancelled()
-            val conn =
-                try {
-                    currentUrl.openConnection() as HttpURLConnection
-                } catch (e: Exception) {
-                    if (cancel.isCancelled()) throw TransferException.Cancelled()
-                    throw TransferException.Io(e.message ?: e.javaClass.simpleName)
-                }
-            activeConns.add(conn)
+            val reqBuilder =
+                Request.Builder()
+                    .url(currentUrl)
+                    .get()
+                    .header("User-Agent", userAgent)
+                    .header("Accept-Encoding", "identity")
+            for (header in headers) {
+                reqBuilder.header(header.name, header.value)
+            }
+            request.range?.let { range ->
+                val end = range.endInclusive?.toString().orEmpty()
+                reqBuilder.header("Range", "bytes=${range.start}-$end")
+            }
+
+            val call = client.newCall(reqBuilder.build())
+            activeCalls.add(call)
+            val cancelWatch =
+                AmphoraOkHttp.cancelWatcher.scheduleWithFixedDelay(
+                    {
+                        if (cancel.isCancelled()) {
+                            runCatching { call.cancel() }
+                        }
+                    },
+                    AmphoraOkHttp.CANCEL_POLL_MS,
+                    AmphoraOkHttp.CANCEL_POLL_MS,
+                    TimeUnit.MILLISECONDS,
+                )
             var redirected = false
             try {
                 if (cancel.isCancelled()) throw TransferException.Cancelled()
-                conn.requestMethod = "GET"
-                conn.connectTimeout = connectTimeoutMs
-                conn.readTimeout = readTimeoutMs
-                conn.instanceFollowRedirects = false
-                conn.setRequestProperty("User-Agent", userAgent)
-                conn.setRequestProperty("Accept-Encoding", "identity")
-                for (header in headers) {
-                    conn.setRequestProperty(header.name, header.value)
-                }
-                request.range?.let { range ->
-                    val end = range.endInclusive?.toString().orEmpty()
-                    conn.setRequestProperty("Range", "bytes=${range.start}-$end")
-                }
-
-                if (cancel.isCancelled()) throw TransferException.Cancelled()
-                val status = conn.responseCode
-                if (status in REDIRECT_STATUSES) {
-                    val location = conn.getHeaderField("Location")?.trim()
-                    if (!location.isNullOrEmpty()) {
-                        if (redirects >= MAX_REDIRECTS) {
-                            throw TransferException.Io("Too many redirects (>$MAX_REDIRECTS)")
-                        }
-                        val nextUrl =
-                            try {
-                                URL(currentUrl, location)
-                            } catch (e: Exception) {
-                                throw TransferException.InvalidSpec("Invalid redirect Location: $location")
+                call.execute().use { response ->
+                    val status = response.code
+                    if (status in REDIRECT_STATUSES) {
+                        val location = response.header("Location")?.trim()
+                        if (!location.isNullOrEmpty()) {
+                            if (redirects >= MAX_REDIRECTS) {
+                                throw TransferException.Io("Too many redirects (>$MAX_REDIRECTS)")
                             }
-                        validateTransferUrl(
-                            url = nextUrl,
-                            previousScheme = currentUrl.protocol,
-                            allowedDomains = request.allowedDomains,
-                            allowLoopbackTest = request.allowLoopbackTest,
-                        )
-                        if (!sameAuthority(currentUrl, nextUrl)) {
-                            headers = headers.filterNot { isSensitiveHeader(it.name) }
-                        }
-                        currentUrl = nextUrl
-                        redirects += 1
-                        redirected = true
-                    }
-                }
-                if (!redirected) {
-                    val contentLength = conn.contentLengthLong.takeIf { it >= 0L }?.toULong()
-                    val contentRange = conn.getHeaderField("Content-Range")
-                    sink.onResponse(status.toUShort(), contentLength, contentRange)
-
-                    conn.inputStream.use { input ->
-                        val buffer = ByteArray(256 * 1024)
-                        while (true) {
-                            if (cancel.isCancelled()) throw TransferException.Cancelled()
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            if (n > 0) {
-                                val slice = if (n == buffer.size) buffer.copyOf() else buffer.copyOf(n)
-                                sink.write(slice)
+                            if (location.contains('\\')) {
+                                throw TransferException.InvalidSpec("Disallowed redirect Location: $location")
                             }
+                            val nextUrl =
+                                currentUrl.resolve(location)
+                                    ?: throw TransferException.InvalidSpec("Invalid redirect Location: $location")
+                            validateTransferUrl(
+                                rawUrl = location,
+                                url = nextUrl,
+                                previousScheme = currentUrl.scheme,
+                                allowedDomains = request.allowedDomains,
+                                allowLoopbackTest = request.allowLoopbackTest,
+                            )
+                            if (!sameAuthority(currentUrl, nextUrl)) {
+                                headers = headers.filterNot { isSensitiveHeader(it.name) }
+                            }
+                            currentUrl = nextUrl
+                            redirects += 1
+                            redirected = true
                         }
                     }
-                    return
+
+                    if (!redirected) {
+                        val contentLength =
+                            response.body.contentLength().takeIf { it >= 0L }?.toULong()
+                                ?: response.header("Content-Length")?.trim()?.toULongOrNull()
+                        val contentRange = response.header("Content-Range")
+                        val retryAfterSecs = response.header("Retry-After")?.trim()?.toUIntOrNull()
+                        sink.onResponse(status.toUShort(), contentLength, contentRange, retryAfterSecs)
+
+                        // Coalesce fragmented socket/TLS reads into 256 KiB buffers before crossing JNA (T-2).
+                        // Flush buffered prefix bytes if the server truncates mid-buffer so Range resume keeps progress.
+                        val buffer = ByteArray(COALESCE_BUFFER_BYTES)
+                        var filled = 0
+                        try {
+                            response.body.byteStream().use { input ->
+                                while (true) {
+                                    if (cancel.isCancelled()) throw TransferException.Cancelled()
+                                    val n = input.read(buffer, filled, buffer.size - filled)
+                                    if (n < 0) break
+                                    if (n > 0) {
+                                        filled += n
+                                        if (filled == buffer.size) {
+                                            jnaWriteCount.incrementAndGet()
+                                            sink.write(buffer.copyOf())
+                                            filled = 0
+                                        }
+                                    }
+                                }
+                            }
+                            if (filled > 0) {
+                                if (cancel.isCancelled()) throw TransferException.Cancelled()
+                                jnaWriteCount.incrementAndGet()
+                                sink.write(buffer.copyOf(filled))
+                                filled = 0
+                            }
+                        } catch (ioe: IOException) {
+                            if (filled > 0 && !cancel.isCancelled() && !call.isCanceled()) {
+                                jnaWriteCount.incrementAndGet()
+                                sink.write(buffer.copyOf(filled))
+                            }
+                            throw ioe
+                        }
+                        return
+                    }
                 }
             } catch (e: TransferException) {
                 throw e
@@ -226,26 +329,33 @@ internal class HttpUrlConnectionByteFetcher(
                 if (cancel.isCancelled()) throw TransferException.Cancelled()
                 throw TransferException.Io(e.message ?: e.javaClass.simpleName)
             } finally {
-                activeConns.remove(conn)
-                runCatching { conn.disconnect() }
+                cancelWatch.cancel(false)
+                activeCalls.remove(call)
             }
         }
     }
 
-    private companion object {
+    internal companion object {
+        const val COALESCE_BUFFER_BYTES = 256 * 1024
         const val MAX_REDIRECTS = 5
         val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
 
         fun validateTransferUrl(
-            url: URL,
+            rawUrl: String,
+            url: HttpUrl,
             previousScheme: String?,
             allowedDomains: List<String>?,
             allowLoopbackTest: Boolean,
         ) {
-            val raw = url.toString()
-            val scheme = url.protocol.lowercase(Locale.US)
+            val scheme = url.scheme.lowercase(Locale.US)
             val host = url.host.lowercase(Locale.US)
-            if (raw.contains('\\') || !url.userInfo.isNullOrEmpty() || host.isEmpty() || host.endsWith(".")) {
+            if (rawUrl.contains('\\') ||
+                url.toString().contains('\\') ||
+                url.username.isNotEmpty() ||
+                url.password.isNotEmpty() ||
+                host.isEmpty() ||
+                host.endsWith(".")
+            ) {
                 throw TransferException.InvalidSpec("Disallowed transfer URL: $url")
             }
             if (previousScheme.equals("https", ignoreCase = true) && scheme != "https") {
@@ -290,17 +400,9 @@ internal class HttpUrlConnectionByteFetcher(
             }
         }
 
-        fun sameAuthority(a: URL, b: URL): Boolean = a.protocol.equals(b.protocol, ignoreCase = true) &&
+        fun sameAuthority(a: HttpUrl, b: HttpUrl): Boolean = a.scheme.equals(b.scheme, ignoreCase = true) &&
             a.host.equals(b.host, ignoreCase = true) &&
-            effectivePort(a) == effectivePort(b)
-
-        fun effectivePort(url: URL): Int = if (url.port >= 0) {
-            url.port
-        } else if (url.protocol.equals("https", ignoreCase = true)) {
-            443
-        } else {
-            80
-        }
+            a.port == b.port
 
         fun isSensitiveHeader(name: String): Boolean = name.equals("Authorization", ignoreCase = true) ||
             name.equals("Proxy-Authorization", ignoreCase = true) ||

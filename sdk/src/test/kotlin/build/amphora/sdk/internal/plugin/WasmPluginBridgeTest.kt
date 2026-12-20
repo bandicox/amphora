@@ -14,7 +14,7 @@ import build.amphora.core.TransferSource
 import build.amphora.core.WasmInstallRequest
 import build.amphora.core.WasmPluginRuntime
 import build.amphora.core.replayPluginTranscript
-import build.amphora.sdk.internal.engine.HttpUrlConnectionByteFetcher
+import build.amphora.sdk.internal.engine.OkHttpByteFetcher
 import com.sun.net.httpserver.HttpServer
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -185,8 +185,8 @@ class WasmPluginBridgeTest {
         assertEquals(listOf("api.itch.io"), summary.secretDomains)
 
         val vault = InMemoryPluginSecretVault()
-        val http = HttpUrlConnectionPluginHttpClient()
-        val fetcher = HttpUrlConnectionByteFetcher("AmphoraTest")
+        val http = OkHttpPluginHttpClient()
+        val fetcher = OkHttpByteFetcher("AmphoraTest")
         val session =
             runtime.openSession(
                 config =
@@ -288,13 +288,37 @@ class WasmPluginBridgeTest {
     }
 
     @Test
-    fun `HttpUrlConnectionPluginHttpClient blocks redirects outside allowedDomains and strips custom secret headers`() {
+    fun `OkHttpPluginHttpClient enforces allowedDomains, supports PATCH, and strips secret headers`() {
+        server.createContext("/patch-ok") { ex ->
+            assertEquals("PATCH", ex.requestMethod)
+            val body = ex.requestBody.use { it.readBytes() }
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
         server.createContext("/redir-evil") { ex ->
             ex.responseHeaders.add("Location", "https://evil.example/steal")
             ex.sendResponseHeaders(302, -1)
             ex.close()
         }
-        val client = HttpUrlConnectionPluginHttpClient()
+        val client = OkHttpPluginHttpClient()
+        val patchResp =
+            client.send(
+                PluginHttpRequest(
+                    method = "PATCH",
+                    url = "$baseUrl/patch-ok",
+                    headers = listOf(PluginKeyValue("Content-Type", "application/json")),
+                    body = """{"ok":true}""".encodeToByteArray(),
+                    followRedirects = true,
+                    timeoutMs = 5_000u,
+                    allowedDomains = listOf("api.itch.io"),
+                    secretDomains = emptyList(),
+                    secretHeaderNames = emptyList(),
+                    allowLoopbackTest = true,
+                ),
+                CancelToken(),
+            )
+        assertEquals(200u, patchResp.status)
+        assertEquals("""{"ok":true}""", patchResp.body.decodeToString())
         try {
             client.send(
                 PluginHttpRequest(
@@ -357,7 +381,7 @@ class WasmPluginBridgeTest {
     }
 
     @Test
-    fun `HttpUrlConnectionPluginHttpClient cancels stalled request promptly via CancelToken`() {
+    fun `OkHttpPluginHttpClient cancels stalled request promptly via CancelToken`() {
         server.createContext("/stall") { ex ->
             try {
                 Thread.sleep(10_000)
@@ -365,7 +389,7 @@ class WasmPluginBridgeTest {
             }
             runCatching { ex.close() }
         }
-        val client = HttpUrlConnectionPluginHttpClient()
+        val client = OkHttpPluginHttpClient()
         val cancel = CancelToken()
         val t0 = System.nanoTime()
         Thread {
@@ -402,7 +426,7 @@ class WasmPluginBridgeTest {
             ex.sendResponseHeaders(302, -1)
             ex.close()
         }
-        val fetcher = HttpUrlConnectionByteFetcher("AmphoraTest")
+        val fetcher = OkHttpByteFetcher("AmphoraTest")
         // Drive via real ArchiveJob enforcing plugin allowedDomains on redirect:
         val ex =
             runCatching {
@@ -410,7 +434,7 @@ class WasmPluginBridgeTest {
                     spec =
                     ArchiveJobSpec(
                         opId = "redir-test",
-                        sources = listOf(TransferSource("s", "$baseUrl/dl-redir-evil", emptyList(), 10u)),
+                        sources = listOf(TransferSource("s", "$baseUrl/dl-redir-evil", "", emptyList(), 10u)),
                         urlPath = "",
                         partPath = File(temp.root, "r.part").path,
                         destDir = File(temp.root, "r-out").path,

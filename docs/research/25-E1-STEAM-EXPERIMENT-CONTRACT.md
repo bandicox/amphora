@@ -1,0 +1,92 @@
+# 25 · Stage E1（Steam 七条判据硬实验）冻结契约与止损预算
+
+- 生效日期：2026-12-20（Stage P `1732390` 三条 CI 全绿 + Fable 5.2 独立复盘与 Y700 真机探针完成之后）
+- 依据文档：[`2026-12-19-fable-deep-architecture-review.md`](../conversations/2026-12-19-fable-deep-architecture-review.md)（§3.10、§5.4、P1–P5）、[`2026-12-20-fable-stage-p-and-e1-review.md`](../conversations/2026-12-20-fable-stage-p-and-e1-review.md)
+- 目标：用硬实测回答「Steam 协议是否应进入 `wasmi` 零导入沙箱插件体系」，并决定长期架构归宿。
+
+---
+
+## 一、止损预算（标准档，开工前锁定，超限不延期）
+
+- **总预算上限**：**12 个代理工作会话** 或 **7 个日历日（2026-12-20 至 2026-12-27）**，以先到为准。
+- **中途检查点**：
+  1. **第 1 步结束**：core 非阻塞事件投递驱动器 + 通用 WebSocket / Timer + macOS 跑通 Steam 会话（扫码登录、令牌入槽、重登、10 分钟心跳、断网恢复）。若被迫引入同步宿主导入（推翻 P2）或超出冻结清单 > 2 种，立即按不通过止损。
+  2. **第 3 步结束**：macOS 端完整下载测试游戏，并与 Y700 `depotcore` 目录树逐文件 SHA-256 比对一致；同步评估手写逻辑代码量走势是否触发判据 #6 上限。
+- **当前进度**：会话 1 / 12（2026-12-20），**第 0 步代码与 Y700 合成硬件基准已完成并全门禁通过**（仅余待用户指定游戏后采集 Y700 `depotcore` 真游戏吞吐基线），下一步进入第 1 步。
+
+---
+
+## 二、范围边界（E1 明确包含 / 不包含）
+
+- **包含**：
+  - 第 0 步：修复 Stage T 数据面瓶颈（T-1..T-4）+ 补齐 `:sdk` OkHttp 5.3.2（256 KiB 聚合过桥 + HTTP/2 连接池 + WebSocket 能力基础）+ 冻结 20 事件 / 22 效果契约与重标定沙箱限额 + 建立 Android 真机调试入口 + Y700 `depotcore` 基线测量。
+  - 第 1–5 步：甲（长连接会话/扫码/重登/10 分钟心跳/断网恢复）、乙（清单获取/解密/解析/产出分块作业 + 大清单只解析不下载探针）、丙（core 分块搬运完整个游戏）、丁（与 `depotcore` 逐文件哈希对照）、戊（20 次随机强杀重启续传收敛）、己（甲+乙录制并在无网 CI 确定性回放）。
+- **明确不包含（留待 E1 通过后的迁移阶段）**：
+  - 账号密码登录、完整游戏库与搜索、Steam Cloud 云存档、启动期资产（`auth.bin` / 启动前断连）、增量更新与旧文件清理、App 正式 UI 接线、修改旧外部 `depotcore` / `amphora-plugin-itch` APK 仓库。
+
+---
+
+## 三、冻结的插件事件 / 效果清单（判据 #4 基线：20 事件 + 22 效果 = 42）
+
+开工前锁定于 `core/amphora-plugin-proto/proto/amphora_plugin_v1.proto` 并由单测强制校验分支数：
+
+- **Host → Plugin 事件（20 种）**：
+  - Stage P 既有（15 种）：`Init`、`KvValue`、`SecretStatus`、`StartAuth`、`AuthSubmitted`、`SignOut`、`ListGames`、`SearchGames`、`ListFeedGames`、`GetGame`、`StartInstall`、`CancelOperation`、`HttpResponse`、`TransferDone`、`SourceAuthExpired`。
+  - Stage E1 冻结新增（5 种，对应 §3.10）：`WsOpened`、`WsMessage`、`WsClosed`、`TimerFired`、`SecretValue`。
+- **Plugin → Host 效果（22 种）**：
+  - Stage P 既有（15 种）：`SetPluginStatus`、`KvGet`、`KvPut`、`KvDelete`、`SecretCheck`、`SecretDelete`、`HttpRequest`、`PromptAuth`、`CatalogPageResult`、`GameDetailResult`、`RunArchiveJob`、`UpdateTransferSource`、`InstallComplete`、`OpComplete`、`OpFailed`。
+  - Stage E1 冻结新增（7 种，对应 §3.10）：`WsConnect`、`WsSend`、`WsClose`、`SetTimer`（`delay_ms == 0` 表示撤销）、`SecretPut`、`SecretGet`、`RunTransferJob`（紧凑 T-5 编码：作业级密钥 + 原始 20 字节哈希 + URL 模板）。
+- **不计入新种类的字段追加**：
+  - `PluginEvent.now_epoch_ms`（宿主确定性时钟，P-6）
+  - `InitEvent.host_protocol_version`（协议版本协商，P-5）与 `InitEvent.rng_seed`（确定性 32 字节随机种子，P-6）
+  - `PromptAuthEffect.qr_url`、`PromptAuthEffect.allow_updates`（二维码展示与轮换刷新）
+  - `UpdateTransferSourceEffect.url_query`（CDN 查询串令牌后缀，T-4）
+  - `PluginPackageManifest.min_host_protocol_version`（P-5）与 `PluginPackageManifest.allow_secret_read`（P-4，安装时显式告知用户）
+
+---
+
+## 四、七条硬判据与通过线（全部通过才算 E1 通过）
+
+| # | 判据（已定稿） | 测量方法 | 通过线 |
+|---|---|---|---|
+| 1 | Y700 同游戏同网络，新路径吞吐 ≥ `depotcore` 90% | `tools/device/e1-throughput.sh <appId>`，旧-新交替各 3 轮，清空安装目录、插电、同 Wi-Fi，量端到端墙钟时间 | 新路径中位数耗时 ≤ 旧路径中位数 ÷ 0.9 |
+| 2 | 目录树逐文件 SHA-256 完全一致；20 次随机强杀全收敛 | 双端目录树 `sha256sum` `diff`；Android `am force-stop` / macOS `kill -9` 随机强杀 20 次重启续传 | `diff` 为空；20/20 收敛；累计下载字节 ≤ 游戏体积 × 1.15 |
+| 3 | 宿主与 core 源码零 Steam 域名/消息名 | 区分大小写 `rg` 扫描 `core/amphora-core/src`、`core/amphora-plugin-proto`、`sdk/src/main`、`macos/AmphoraKit`、`macos/amphora-cli`、`plugin-host/src/main`、`plugin-api/src/main`、`app/src/main`、`ui/src/main` | 0 命中（准入通用解码器名与既有兼容库字段 `steam_app_id` 除外） |
+| 4 | 超出冻结清单的事件/效果种类 ≤ 2 | `amphora-plugin-proto` 单测解析 `.proto` 统计 `oneof payload` 分支数 | 事件 + 效果合计 ≤ 44（基线 42） |
+| 5 | 插件包 ≤ 2 MiB；登录解释器 CPU < 1 s；E1 清单处理在 Y700 < 2 s | `stat` 查 `steam.wasm` 字节数；会话统计记录解释器墙钟累计耗时 | 三项全部满足；大清单探针（CS2 AppID `730`）实测数如实报告 |
+| 6 | 插件「会话 + 清单」手写逻辑代码量 ≤ 3,500 行 | 统计 `core/plugins/steam/src/{session,auth,content,manifest}*.rs`（排除测试模块与手写 protobuf 消息定义文件） | ≤ 3,500 行 |
+| 7 | 甲 + 乙录制在无网络 CI 确定性回放通过 | `amphora-cli plugin replay --wasm steam.wasm --transcript ...` 接入 `core.yml` | 退出码 0，逐字节一致；录制后立即登出吊销令牌 |
+
+---
+
+## 五、实测标的与权限记录
+
+- **大清单解析探针（只拉清单，不下载游戏）**：CS2（AppID `730`）。
+- **完整下载与吞吐 A/B 游戏（3–8 GB、建议 5,000+ 文件免费游戏）**：待第 0 步真机基线前由用户指定名称或 AppID。
+- **测试账号与令牌录制**：用户已确认按浏览器模型允许 Steam 插件在安装时显式授权读写自己保存的刷新令牌原值；录制样本录完立即登出吊销；账号安排（测试小号 / 主号）待真实扫码前与用户确认。
+- **Android 网络栈**：`:sdk` 引入 `com.squareup.okhttp3:okhttp:5.3.2`（对齐 `depotcore`，同步提供 WebSocket 与 HTTP/2 连接池，不改变 `:sdk` 公开 Kotlin API 表面）。
+- **沙箱限额重标定（E1）**：内存硬顶 `128 MiB`（默认 `8 MiB`）、事件/单批效果/HTTP 响应上限 `32 MiB`、单次 fuel 默认 `2_500_000_000`（Y700 ≈ 0.5 s）硬顶 `25_000_000_000`（Y700 ≈ 5 s）、`wasm-release` 切换 `opt-level = 3`。
+
+---
+
+## 六、触发止损时的降级路径
+
+- 第 0 步修完 Stage T 后合成负载仍明显慢 → 按 C4 将循环上移宿主，推迟 E1。
+- 第 1 步模型撑不住或被迫同步导入 → Steam 在 Android 长期保持 APK，驱动器改造若已惠及 `itch` 则保留，沙箱服务轻插件。
+- 仅 #1 不过 → 给一次 Stage T 定向修复重测；仍不过按 C4 退路。
+- 仅 #6 不过 → 向用户汇报实际行数，决定接受并迁移或 Android 保持 APK + 桌面端将已写 Rust 状态机编成原生子进程。
+- 任何结果下，Stage T T-1..T-4 修复、OkHttp + 256 KiB 聚合过桥、限额重标定与协议版本协商均长期保留。
+
+---
+
+## 七、实测记录（随步骤递增）
+
+### 第 0 步（2026-12-20，会话 1 / 12）
+- **Y700 `HA262AAH`（Android 16 / f2fs）**：
+  - T-1 5,000 × 4 KiB 小文件（100 目录，8 worker）：**`1,283–1,370 ms`（`3,651–3,898 files/s`）**（修复前基线 `347 files/s`，提升 **10.5–11.2×**）。
+  - T-2 OkHttp 5.3.2 + 256 KiB JNA 合并（32 × 1 MiB，8 KiB TCP 分片，8 worker）：**`164.3 ms`（`194.8 MiB/s`）**，`jna_writes = 128`（修复前 4,096，下降 **32×**）。
+  - ARM64 `wasmi 2.0.6` + Keystore AES-256-GCM + `WasmPluginDebugActivity` `selftest`：全部 PASS；`smoke.sh` **9/9 PASS（27 s）**。
+- **M4 Pro（macOS）**：
+  - T-1 2,000 小文件（debug，8 worker）：**`143 ms`（`13,986 files/s`）**（修复前 `81 files/s`，提升 ~172×）。
+  - `amphora-core` **45/45** + `amphora-plugin-itch` **3/3** + `amphora-plugin-proto` **2/2** + `macos/smoke.sh` **20/20** PASS；`amphora_plugin_itch.wasm`（`-O3`）`374,180 B`；`libamphora_core.so`（arm64-v8a stripped）`3,494,160 B`；判据 #3 零 Steam 泄漏；Release APK 0 `.wasm` & 0 `WasmPluginDebugActivity`。
+- **待补项（不阻塞第 1 步）**：用户指定 3–8 GB 免费测试游戏后，记录 Y700 `depotcore` 3 轮真游戏基线与账号安排。

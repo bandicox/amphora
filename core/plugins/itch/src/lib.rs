@@ -402,6 +402,8 @@ impl ItchPluginState {
                         required: true,
                         advanced: false,
                     }],
+                    qr_url: String::new(),
+                    allow_updates: false,
                 })));
             }
             PluginEventPayload::AuthSubmitted(ev) => {
@@ -631,6 +633,11 @@ impl ItchPluginState {
                     ));
                 }
             }
+            PluginEventPayload::WsOpened(_)
+            | PluginEventPayload::WsMessage(_)
+            | PluginEventPayload::WsClosed(_)
+            | PluginEventPayload::TimerFired(_)
+            | PluginEventPayload::SecretValue(_) => {}
         }
         PluginEffectBatch { effects }
     }
@@ -1143,7 +1150,7 @@ impl ItchPluginState {
                 };
                 if let Some(source_id) = refresh_source_id {
                     effects.push(PluginEffect::new(PluginEffectPayload::UpdateTransferSource(
-                        UpdateTransferSourceEffect { op_id, source_id, url },
+                        UpdateTransferSourceEffect { op_id, source_id, url, url_query: String::new() },
                     )));
                     return;
                 }

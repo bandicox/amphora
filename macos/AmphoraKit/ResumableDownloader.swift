@@ -74,7 +74,7 @@ public final class ResumableDownloader: Sendable {
         defer { fetcher.close() }
         let observer = ProgressTransferObserver(onProgress: onProgress)
         let spec = FileDownloadSpec(
-            sources: [TransferSource(id: "primary", baseUrl: "", headers: [], weight: 1)],
+            sources: [TransferSource(id: "primary", baseUrl: "", urlQuery: "", headers: [], weight: 1)],
             urlPath: urlString,
             partPath: partUrl.path,
             expectedSize: expectedSize,
@@ -110,7 +110,7 @@ public final class ResumableDownloader: Sendable {
             return CancellationError()
         case let .InvalidSpec(reason):
             return DownloadError.invalidUrl(reason)
-        case let .HttpStatus(status, _, _):
+        case let .HttpStatus(status, _, _, _):
             return DownloadError.httpStatus(Int(status))
         case let .InvalidContentRange(detail):
             return DownloadError.invalidContentRange(detail)
@@ -150,7 +150,7 @@ public final class URLSessionByteFetcher: ByteFetcher, @unchecked Sendable {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeoutSeconds
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpMaximumConnectionsPerHost = 16
+        config.httpMaximumConnectionsPerHost = 24
         self.session = URLSession(configuration: config, delegate: router, delegateQueue: nil)
     }
 
@@ -440,8 +440,16 @@ private final class SessionRouterDelegate: NSObject, URLSessionDataDelegate, @un
         let status = UInt16(clamping: http.statusCode)
         let contentLength: UInt64? = http.expectedContentLength >= 0 ? UInt64(http.expectedContentLength) : nil
         let contentRange = http.value(forHTTPHeaderField: "Content-Range")
+        let retryAfterSecs: UInt32? = http
+            .value(forHTTPHeaderField: "Retry-After")
+            .flatMap { UInt32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         do {
-            try ctx.sink.onResponse(status: status, contentLength: contentLength, contentRange: contentRange)
+            try ctx.sink.onResponse(
+                status: status,
+                contentLength: contentLength,
+                contentRange: contentRange,
+                retryAfterSecs: retryAfterSecs
+            )
             completionHandler(.allow)
         } catch {
             ctx.recordIfNil(error)

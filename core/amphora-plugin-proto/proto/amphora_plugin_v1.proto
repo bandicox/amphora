@@ -110,6 +110,10 @@ message InitEvent {
   string locale = 1;
   // Optional loopback override for hermetic host tests; always empty in production.
   string api_base_override = 2;
+  // Protocol version supported by the host runtime (Stage E1 P-5).
+  uint32 host_protocol_version = 3;
+  // Deterministic 32-byte random seed supplied by the host for zero-import plugins (P-6).
+  bytes rng_seed = 4;
 }
 
 message StartAuthEvent {
@@ -201,6 +205,33 @@ message SourceAuthExpiredEvent {
   string source_id = 2;
 }
 
+message WsOpenedEvent {
+  uint64 conn_id = 1;
+}
+
+message WsMessageEvent {
+  uint64 conn_id = 1;
+  bool binary = 2;
+  bytes data = 3;
+}
+
+message WsClosedEvent {
+  uint64 conn_id = 1;
+  uint32 code = 2;
+  string reason = 3;
+}
+
+message TimerFiredEvent {
+  uint64 timer_id = 1;
+}
+
+message SecretValueEvent {
+  uint64 req_id = 1;
+  string slot = 2;
+  bool found = 3;
+  string value = 4;
+}
+
 message PluginEvent {
   oneof payload {
     InitEvent init = 1;
@@ -218,7 +249,14 @@ message PluginEvent {
     SecretStatusEvent secret_status = 13;
     TransferDoneEvent transfer_done = 14;
     SourceAuthExpiredEvent source_auth_expired = 15;
+    WsOpenedEvent ws_opened = 16;
+    WsMessageEvent ws_message = 17;
+    WsClosedEvent ws_closed = 18;
+    TimerFiredEvent timer_fired = 19;
+    SecretValueEvent secret_value = 20;
   }
+  // Host wall-clock timestamp in epoch milliseconds for deterministic replay (P-6).
+  uint64 now_epoch_ms = 100;
 }
 
 // ---------------------------------------------------------------------------
@@ -240,6 +278,10 @@ message PromptAuthEffect {
   string help_url = 4;
   string help_label = 5;
   repeated AuthField fields = 6;
+  // Optional QR challenge URI rendered by host UI for scan-to-sign-in flows.
+  string qr_url = 7;
+  // When true, the auth prompt stays live and may be refreshed by subsequent PromptAuth effects.
+  bool allow_updates = 8;
 }
 
 message HttpRequestEffect {
@@ -303,6 +345,88 @@ message UpdateTransferSourceEffect {
   string op_id = 1;
   string source_id = 2;
   string url = 3;
+  // Optional query suffix appended to chunk requests (e.g. refreshed CDN token, Stage E1 T-4).
+  string url_query = 4;
+}
+
+message WsConnectEffect {
+  uint64 conn_id = 1;
+  string url = 2;
+  repeated HttpHeader headers = 3;
+}
+
+message WsSendEffect {
+  uint64 conn_id = 1;
+  bool binary = 2;
+  bytes data = 3;
+}
+
+message WsCloseEffect {
+  uint64 conn_id = 1;
+  uint32 code = 2;
+  string reason = 3;
+}
+
+message SetTimerEffect {
+  uint64 timer_id = 1;
+  // Delay in milliseconds; 0 cancels any pending timer with `timer_id`.
+  uint64 delay_ms = 2;
+}
+
+message SecretPutEffect {
+  string slot = 1;
+  string value = 2;
+}
+
+message SecretGetEffect {
+  uint64 req_id = 1;
+  string slot = 2;
+}
+
+message TransferJobSource {
+  string id = 1;
+  string base_url = 2;
+  string url_query = 3;
+  repeated KeyValue headers = 4;
+  uint32 weight = 5;
+}
+
+message TransferJobPiece {
+  // Raw 20-byte SHA-1 piece digest (also hex-formatted for `{id_hex}` in `piece_url_template`).
+  bytes id_bytes = 1;
+  uint64 file_offset = 2;
+  uint32 wire_len = 3;
+  uint32 plain_len = 4;
+  // 0 = unencrypted; 1..N = index into `RunTransferJobEffect.decrypt_keys[key_idx - 1]`.
+  uint32 key_idx = 5;
+  // Matches `PieceContainer`: 0=Raw, 1=AutoValve, 2=ValveVzip, 3=ValveVzstd, 4=ZipSingle, 5=Zlib, 6=Zstd, 7=Lzma.
+  uint32 container = 6;
+  // Optional Adler-32 (seed=0) checksum when non-zero.
+  uint32 adler32 = 7;
+  // Optional group identifier substituted for `{group}` in `piece_url_template`.
+  string url_group = 8;
+  // Optional explicit relative URL path overriding `piece_url_template`.
+  string explicit_url_path = 9;
+}
+
+message TransferJobFile {
+  string rel_path = 1;
+  uint64 size = 2;
+  // Optional raw 20-byte whole-file SHA-1 digest.
+  bytes whole_sha1 = 3;
+  bool executable = 4;
+  repeated TransferJobPiece pieces = 5;
+}
+
+// Compact chunked transfer job (Stage E1 T-5): deduplicates decryption keys and URL
+// templates at job level and supports multi-batch streaming via `more_batches`.
+message RunTransferJobEffect {
+  string op_id = 1;
+  repeated TransferJobSource sources = 2;
+  repeated bytes decrypt_keys = 3;
+  string piece_url_template = 4;
+  repeated TransferJobFile files = 5;
+  bool more_batches = 6;
 }
 
 message InstallCompleteEffect {
@@ -344,6 +468,13 @@ message PluginEffect {
     InstallCompleteEffect install_complete = 13;
     OpCompleteEffect op_complete = 14;
     OpFailedEffect op_failed = 15;
+    WsConnectEffect ws_connect = 16;
+    WsSendEffect ws_send = 17;
+    WsCloseEffect ws_close = 18;
+    SetTimerEffect set_timer = 19;
+    SecretPutEffect secret_put = 20;
+    SecretGetEffect secret_get = 21;
+    RunTransferJobEffect run_transfer_job = 22;
   }
 }
 

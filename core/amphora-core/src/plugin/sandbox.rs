@@ -8,8 +8,8 @@ use wasmi::{
 
 use crate::plugin::runtime::PluginRuntimeError;
 
-const MAX_EVENT_BYTES: usize = 4 * 1024 * 1024;
-const MAX_EFFECT_BATCH_BYTES: usize = 4 * 1024 * 1024;
+const MAX_EVENT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EFFECT_BATCH_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TABLE_ELEMENTS: usize = 4_096;
 /// Dedicated fuel budget replenished for `amphora_dealloc` cleanup calls so a guest
 /// that finished `amphora_handle` with near-zero remaining fuel never traps mid-free.
@@ -340,10 +340,9 @@ fn read_guest_slice(
 }
 
 fn map_wasmi_err(phase: &str, err: wasmi::Error) -> PluginRuntimeError {
-    let msg = err.to_string();
-    if msg.to_ascii_lowercase().contains("fuel") {
+    if err.as_trap_code() == Some(wasmi::TrapCode::OutOfFuel) {
         PluginRuntimeError::FuelExhausted { phase: phase.to_owned() }
     } else {
-        PluginRuntimeError::Trap { reason: format!("{phase}: {msg}") }
+        PluginRuntimeError::Trap { reason: format!("{phase}: {err}") }
     }
 }

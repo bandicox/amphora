@@ -25,6 +25,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
     // Production extraction runs in amphora-core (Rust); tukaani.xz stays test-only for building .tar.xz fixtures.
     testImplementation(libs.tukaani.xz)
     // The host build of libamphora_core and desktop JNA, so JVM tests call real Rust.

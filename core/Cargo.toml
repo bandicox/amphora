@@ -27,9 +27,10 @@ codegen-units = 1
 # strips it with "symbols"); AGP strips the Android library when packaging.
 strip = "debuginfo"
 
-# Size-optimized profile for standalone wasm32-unknown-unknown guest plugins.
+# Performance-optimized profile for standalone wasm32-unknown-unknown guest plugins
+# (Fable E1 probe: -O3 is 1.7-1.9x faster in wasmi on Y700 with only +21% .wasm size).
 [profile.wasm-release]
 inherits = "release"
-opt-level = "z"
+opt-level = 3
 strip = "symbols"
 panic = "abort"

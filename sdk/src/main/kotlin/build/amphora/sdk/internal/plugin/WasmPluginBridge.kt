@@ -9,52 +9,62 @@ import build.amphora.core.PluginHttpResponse
 import build.amphora.core.PluginKeyValue
 import build.amphora.core.PluginRuntimeException
 import build.amphora.core.PluginSecretVault
+import build.amphora.sdk.internal.engine.AmphoraOkHttp
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import okhttp3.Call
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 
 /**
- * Thin Android `HttpURLConnection` adapter implementing `amphora-core`'s [PluginHttpClient]
- * for Stage P sandboxed Wasm plugins.
+ * Thin Android OkHttp 5 adapter implementing `amphora-core`'s [PluginHttpClient]
+ * for sandboxed Wasm plugins.
  *
  * Enforces the signed manifest's `allowedDomains` (plus `allowLoopbackTest` in tests) on the
  * initial URL and every 30x redirect hop, blocks `https -> http` downgrades and `@` userinfo,
- * strips `Authorization`/`Proxy-Authorization`/`Cookie` across authority changes, caps response
- * bodies at 4 MiB, and supports immediate socket cancellation via [cancelAll].
+ * strips `Authorization`/`Proxy-Authorization`/`Cookie` and custom `secretHeaderNames` across
+ * authority or `secretDomains` changes, supports all allowed HTTP methods including `PATCH`,
+ * caps response bodies at 32 MiB, and supports immediate cancellation via [cancelAll].
  */
-internal class HttpUrlConnectionPluginHttpClient(private val defaultUserAgent: String = "Amphora-Android/0.3") :
-    PluginHttpClient {
-    private val activeConns = ConcurrentHashMap.newKeySet<HttpURLConnection>()
+internal class OkHttpPluginHttpClient(
+    private val defaultUserAgent: String = "Amphora-Android/0.3",
+    private val baseClient: OkHttpClient = AmphoraOkHttp.sharedClient,
+) : PluginHttpClient {
+    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
 
     fun cancelAll() {
-        for (conn in activeConns) {
-            runCatching { conn.disconnect() }
+        for (call in activeCalls) {
+            runCatching { call.cancel() }
         }
     }
 
     override fun send(request: PluginHttpRequest, cancel: CancelToken): PluginHttpResponse {
         if (cancel.isCancelled()) throw PluginRuntimeException.Cancelled()
+        if (request.url.contains('\\')) {
+            throw PluginRuntimeException.PermissionDenied("Disallowed plugin URL: ${request.url}")
+        }
         var currentUrl =
-            try {
-                URL(request.url)
-            } catch (e: Exception) {
-                throw PluginRuntimeException.PermissionDenied("Invalid plugin URL: ${request.url}")
-            }
+            request.url.toHttpUrlOrNull()
+                ?: throw PluginRuntimeException.PermissionDenied("Invalid plugin URL: ${request.url}")
         validateAllowedUrl(
+            rawUrl = request.url,
             url = currentUrl,
             previousScheme = null,
             allowedDomains = request.allowedDomains,
@@ -67,109 +77,115 @@ internal class HttpUrlConnectionPluginHttpClient(private val defaultUserAgent: S
         val secretHeaderNames = request.secretHeaderNames.map { it.lowercase(Locale.US) }.toSet()
         val hasSecretHeaders = secretHeaderNames.isNotEmpty()
         var redirects = 0
-        val timeoutMs = request.timeoutMs.toInt().coerceIn(1_000, 30_000)
+        val timeoutMs = request.timeoutMs.toInt().coerceIn(1_000, 30_000).toLong()
+        val callClient =
+            baseClient.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
 
         while (true) {
             if (cancel.isCancelled()) throw PluginRuntimeException.Cancelled()
-            val conn =
-                try {
-                    currentUrl.openConnection() as HttpURLConnection
-                } catch (e: Exception) {
-                    if (cancel.isCancelled()) throw PluginRuntimeException.Cancelled()
-                    val msg = if (hasSecretHeaders) e.javaClass.simpleName else (e.message ?: e.javaClass.simpleName)
-                    return PluginHttpResponse(0u, emptyList(), ByteArray(0), msg)
+            val contentType =
+                headers.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value?.toMediaTypeOrNull()
+            val requestBody =
+                when {
+                    currentBody.isNotEmpty() -> currentBody.toRequestBody(contentType)
+                    currentMethod.equals("POST", ignoreCase = true) ||
+                        currentMethod.equals("PUT", ignoreCase = true) ||
+                        currentMethod.equals("PATCH", ignoreCase = true) -> ByteArray(0).toRequestBody(contentType)
+                    else -> null
                 }
-            activeConns.add(conn)
+            val reqBuilder =
+                Request.Builder()
+                    .url(currentUrl)
+                    .method(currentMethod, requestBody)
+                    .header("Accept-Encoding", "identity")
+            val hasUa = headers.any { it.key.equals("User-Agent", ignoreCase = true) }
+            if (!hasUa) {
+                reqBuilder.header("User-Agent", defaultUserAgent)
+            }
+            for (header in headers) {
+                reqBuilder.header(header.key, header.value)
+            }
+
+            val call = callClient.newCall(reqBuilder.build())
+            activeCalls.add(call)
             val cancelWatch =
-                CANCEL_WATCHER.scheduleWithFixedDelay(
+                AmphoraOkHttp.cancelWatcher.scheduleWithFixedDelay(
                     {
                         if (cancel.isCancelled()) {
-                            runCatching { conn.disconnect() }
+                            runCatching { call.cancel() }
                         }
                     },
-                    CANCEL_POLL_MS,
-                    CANCEL_POLL_MS,
+                    AmphoraOkHttp.CANCEL_POLL_MS,
+                    AmphoraOkHttp.CANCEL_POLL_MS,
                     TimeUnit.MILLISECONDS,
                 )
             var redirected = false
             try {
                 if (cancel.isCancelled()) throw PluginRuntimeException.Cancelled()
-                conn.requestMethod = currentMethod
-                conn.connectTimeout = timeoutMs
-                conn.readTimeout = timeoutMs
-                conn.instanceFollowRedirects = false
-                conn.setRequestProperty("Accept-Encoding", "identity")
-                val hasUa = headers.any { it.key.equals("User-Agent", ignoreCase = true) }
-                if (!hasUa) {
-                    conn.setRequestProperty("User-Agent", defaultUserAgent)
-                }
-                for (header in headers) {
-                    conn.setRequestProperty(header.key, header.value)
-                }
-                if (currentBody.isNotEmpty()) {
-                    conn.doOutput = true
-                    conn.outputStream.use { it.write(currentBody) }
-                }
-
-                if (cancel.isCancelled()) throw PluginRuntimeException.Cancelled()
-                val status = conn.responseCode
-                val location = conn.getHeaderField("Location")?.trim()
-                if (request.followRedirects && status in REDIRECT_STATUSES && !location.isNullOrEmpty()) {
-                    if (redirects >= MAX_REDIRECTS) {
-                        return PluginHttpResponse(0u, emptyList(), ByteArray(0), "Too many redirects (>$MAX_REDIRECTS)")
-                    }
-                    val nextUrl =
-                        try {
-                            URL(currentUrl, location)
-                        } catch (e: Exception) {
-                            throw PluginRuntimeException.PermissionDenied("Invalid redirect Location: $location")
+                call.execute().use { response ->
+                    val status = response.code
+                    val location = response.header("Location")?.trim()
+                    if (request.followRedirects && status in REDIRECT_STATUSES && !location.isNullOrEmpty()) {
+                        if (redirects >= MAX_REDIRECTS) {
+                            return PluginHttpResponse(
+                                0u,
+                                emptyList(),
+                                ByteArray(0),
+                                "Too many redirects (>$MAX_REDIRECTS)",
+                            )
                         }
-                    validateAllowedUrl(
-                        url = nextUrl,
-                        previousScheme = currentUrl.protocol,
-                        allowedDomains = request.allowedDomains,
-                        allowLoopbackTest = request.allowLoopbackTest,
-                    )
-                    val sameAuth = sameAuthority(currentUrl, nextUrl)
-                    val nextHost = nextUrl.host.lowercase(Locale.US)
-                    val targetAllowsSecrets =
-                        (request.allowLoopbackTest && isLoopbackHost(nextHost)) ||
-                            request.secretDomains.any { it.equals(nextHost, ignoreCase = true) }
-                    if (!sameAuth || !targetAllowsSecrets) {
-                        headers =
-                            headers.filterNot {
-                                isSensitiveHeader(it.key) || secretHeaderNames.contains(it.key.lowercase(Locale.US))
-                            }
-                    }
-                    if (status in METHOD_TO_GET_STATUSES && currentMethod.equals("POST", ignoreCase = true)) {
-                        currentMethod = "GET"
-                        currentBody = ByteArray(0)
-                        headers =
-                            headers.filterNot {
-                                it.key.equals("Content-Length", ignoreCase = true) ||
-                                    it.key.equals("Content-Type", ignoreCase = true)
-                            }
-                    }
-                    currentUrl = nextUrl
-                    redirects += 1
-                    redirected = true
-                }
-
-                if (!redirected) {
-                    val respHeaders = collectSafeResponseHeaders(conn, location)
-                    val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                    val bodyBytes =
-                        if (stream == null) {
-                            ByteArray(0)
-                        } else {
-                            stream.use { input -> readBounded(input, cancel) }
+                        if (location.contains('\\')) {
+                            throw PluginRuntimeException.PermissionDenied("Disallowed redirect Location: $location")
                         }
-                    return PluginHttpResponse(
-                        status = status.coerceAtLeast(0).toUInt(),
-                        headers = respHeaders,
-                        body = bodyBytes,
-                        error = null,
-                    )
+                        val nextUrl =
+                            currentUrl.resolve(location)
+                                ?: throw PluginRuntimeException.PermissionDenied("Invalid redirect Location: $location")
+                        validateAllowedUrl(
+                            rawUrl = location,
+                            url = nextUrl,
+                            previousScheme = currentUrl.scheme,
+                            allowedDomains = request.allowedDomains,
+                            allowLoopbackTest = request.allowLoopbackTest,
+                        )
+                        val sameAuth = sameAuthority(currentUrl, nextUrl)
+                        val nextHost = nextUrl.host.lowercase(Locale.US)
+                        val targetAllowsSecrets =
+                            (request.allowLoopbackTest && isLoopbackHost(nextHost)) ||
+                                request.secretDomains.any { it.equals(nextHost, ignoreCase = true) }
+                        if (!sameAuth || !targetAllowsSecrets) {
+                            headers =
+                                headers.filterNot {
+                                    isSensitiveHeader(it.key) || secretHeaderNames.contains(it.key.lowercase(Locale.US))
+                                }
+                        }
+                        if (status in METHOD_TO_GET_STATUSES && currentMethod.equals("POST", ignoreCase = true)) {
+                            currentMethod = "GET"
+                            currentBody = ByteArray(0)
+                            headers =
+                                headers.filterNot {
+                                    it.key.equals("Content-Length", ignoreCase = true) ||
+                                        it.key.equals("Content-Type", ignoreCase = true)
+                                }
+                        }
+                        currentUrl = nextUrl
+                        redirects += 1
+                        redirected = true
+                    }
+
+                    if (!redirected) {
+                        val respHeaders = collectSafeResponseHeaders(response, location)
+                        val bodyBytes = response.body.byteStream().use { input -> readBounded(input, cancel) }
+                        return PluginHttpResponse(
+                            status = status.coerceAtLeast(0).toUInt(),
+                            headers = respHeaders,
+                            body = bodyBytes,
+                            error = null,
+                        )
+                    }
                 }
             } catch (e: PluginRuntimeException) {
                 throw e
@@ -183,15 +199,14 @@ internal class HttpUrlConnectionPluginHttpClient(private val defaultUserAgent: S
                 return PluginHttpResponse(0u, emptyList(), ByteArray(0), msg)
             } finally {
                 cancelWatch.cancel(false)
-                activeConns.remove(conn)
-                runCatching { conn.disconnect() }
+                activeCalls.remove(call)
             }
         }
     }
 
     private fun readBounded(input: java.io.InputStream, cancel: CancelToken): ByteArray {
         val out = ByteArrayOutputStream()
-        val buf = ByteArray(16 * 1024)
+        val buf = ByteArray(64 * 1024)
         var total = 0
         while (true) {
             if (cancel.isCancelled()) throw PluginRuntimeException.Cancelled()
@@ -210,8 +225,7 @@ internal class HttpUrlConnectionPluginHttpClient(private val defaultUserAgent: S
 
     internal companion object {
         const val MAX_REDIRECTS = 5
-        const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-        const val CANCEL_POLL_MS = 50L
+        const val MAX_RESPONSE_BYTES = 32 * 1024 * 1024
         val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
         val METHOD_TO_GET_STATUSES = setOf(301, 302, 303)
         private val SAFE_RESPONSE_HEADERS =
@@ -225,28 +239,22 @@ internal class HttpUrlConnectionPluginHttpClient(private val defaultUserAgent: S
                 "cache-control",
                 "link",
             )
-        private val CANCEL_WATCHER =
-            Executors.newSingleThreadScheduledExecutor { runnable ->
-                Thread(runnable, "amphora-plugin-http-cancel").apply { isDaemon = true }
-            }
 
-        private fun collectSafeResponseHeaders(conn: HttpURLConnection, location: String?): List<PluginKeyValue> {
+        private fun collectSafeResponseHeaders(response: Response, location: String?): List<PluginKeyValue> {
             val out = ArrayList<PluginKeyValue>()
             val seenLocation = !location.isNullOrEmpty()
-            if (seenLocation) {
-                out += PluginKeyValue("Location", location!!)
+            if (!location.isNullOrEmpty()) {
+                out += PluginKeyValue("Location", location)
             }
-            for ((name, values) in conn.headerFields.orEmpty()) {
-                if (name == null || values.isNullOrEmpty()) continue
+            val respHeaders = response.headers
+            for (i in 0 until respHeaders.size) {
+                val name = respHeaders.name(i)
+                val value = respHeaders.value(i)
                 val lower = name.lowercase(Locale.US)
                 if (lower == "set-cookie" || lower == "set-cookie2") continue
                 if (lower == "location" && seenLocation) continue
-                if (lower in SAFE_RESPONSE_HEADERS || lower.startsWith("x-ratelimit-")) {
-                    for (v in values) {
-                        if (!v.isNullOrEmpty()) {
-                            out += PluginKeyValue(name, v)
-                        }
-                    }
+                if (value.isNotEmpty() && (lower in SAFE_RESPONSE_HEADERS || lower.startsWith("x-ratelimit-"))) {
+                    out += PluginKeyValue(name, value)
                 }
             }
             return out
@@ -256,15 +264,21 @@ internal class HttpUrlConnectionPluginHttpClient(private val defaultUserAgent: S
             host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
 
         fun validateAllowedUrl(
-            url: URL,
+            rawUrl: String,
+            url: HttpUrl,
             previousScheme: String?,
             allowedDomains: List<String>,
             allowLoopbackTest: Boolean,
         ) {
-            val raw = url.toString()
-            val scheme = url.protocol.lowercase(Locale.US)
+            val scheme = url.scheme.lowercase(Locale.US)
             val host = url.host.lowercase(Locale.US)
-            if (raw.contains('\\') || !url.userInfo.isNullOrEmpty() || host.isEmpty() || host.endsWith(".")) {
+            if (rawUrl.contains('\\') ||
+                url.toString().contains('\\') ||
+                url.username.isNotEmpty() ||
+                url.password.isNotEmpty() ||
+                host.isEmpty() ||
+                host.endsWith(".")
+            ) {
                 throw PluginRuntimeException.PermissionDenied("Disallowed plugin URL: $url")
             }
             if (previousScheme.equals("https", ignoreCase = true) && scheme != "https") {
@@ -295,17 +309,9 @@ internal class HttpUrlConnectionPluginHttpClient(private val defaultUserAgent: S
             }
         }
 
-        fun sameAuthority(a: URL, b: URL): Boolean = a.protocol.equals(b.protocol, ignoreCase = true) &&
+        fun sameAuthority(a: HttpUrl, b: HttpUrl): Boolean = a.scheme.equals(b.scheme, ignoreCase = true) &&
             a.host.equals(b.host, ignoreCase = true) &&
-            effectivePort(a) == effectivePort(b)
-
-        fun effectivePort(url: URL): Int = if (url.port >= 0) {
-            url.port
-        } else if (url.protocol.equals("https", ignoreCase = true)) {
-            443
-        } else {
-            80
-        }
+            a.port == b.port
 
         fun isSensitiveHeader(name: String): Boolean = name.equals("Authorization", ignoreCase = true) ||
             name.equals("Proxy-Authorization", ignoreCase = true) ||

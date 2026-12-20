@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::archive::CancelToken;
 use crate::transfer::model::{
@@ -17,6 +17,9 @@ use crate::transfer::model::{
 };
 
 const MAX_AUTH_REFRESHES_PER_SOURCE: u32 = 2;
+pub(crate) const THROTTLE_MAX_ATTEMPTS: u32 = 24;
+pub(crate) const THROTTLE_MAX_WINDOW: Duration = Duration::from_secs(95);
+pub(crate) const MAX_RETRY_AFTER_SECS: u32 = 30;
 
 /// Downloads a single file into `spec.part_path` with HTTP Range resume, strict
 /// 206 `Content-Range` & written-byte ceiling enforcement, multi-source failover,
@@ -85,7 +88,7 @@ pub(crate) fn download_file_with_arc(
 
     let mut sources = order_sources(&spec.sources);
     for src in &sources {
-        let _ = build_request_url(&src.base_url, &spec.url_path)?;
+        let _ = build_request_url(&src.base_url, &spec.url_path, &src.url_query)?;
     }
 
     let max_attempts = spec.limits.max_attempts.max(1);
@@ -93,9 +96,10 @@ pub(crate) fn download_file_with_arc(
     let mut source_idx: usize = 0;
     let mut auth_refreshes = vec![0u32; sources.len()];
     let mut attempt: u32 = 0;
-    let mut last_error: Option<TransferError> = None;
+    let mut throttle_attempts: u32 = 0;
+    let mut first_throttle_at: Option<Instant> = None;
 
-    while attempt < max_attempts {
+    loop {
         if cancel.is_cancelled() {
             return Err(TransferError::Cancelled);
         }
@@ -122,7 +126,7 @@ pub(crate) fn download_file_with_arc(
 
         let offset = part_file_len(&part_path);
         let source = &sources[source_idx];
-        let url = build_request_url(&source.base_url, &spec.url_path)?;
+        let url = build_request_url(&source.base_url, &spec.url_path, &source.url_query)?;
         let req = FetchRequest {
             url,
             headers: source.headers.clone(),
@@ -169,11 +173,11 @@ pub(crate) fn download_file_with_arc(
             }
             Err(TransferError::Cancelled) => return Err(TransferError::Cancelled),
             Err(err) => {
-                if let TransferError::HttpStatus { status: 403, .. } = &err {
+                if let TransferError::HttpStatus { status: 401 | 403, .. } = &err {
                     if auth_refreshes[source_idx] < MAX_AUTH_REFRESHES_PER_SOURCE {
                         let source_id = sources[source_idx].id.clone();
                         if let Some(updated) = observer.on_source_auth_expired(source_id) {
-                            let _ = build_request_url(&updated.base_url, &spec.url_path)?;
+                            let _ = build_request_url(&updated.base_url, &spec.url_path, &updated.url_query)?;
                             sources[source_idx] = updated;
                             auth_refreshes[source_idx] += 1;
                             continue;
@@ -182,7 +186,30 @@ pub(crate) fn download_file_with_arc(
                     if sources.len() > 1 && attempt + 1 < max_attempts {
                         source_idx = (source_idx + 1) % sources.len();
                         attempt += 1;
-                        last_error = Some(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
+
+                // Dedicated cold-chunk / rate-limit retry window (429 / 503, Stage E1 T-3).
+                if let TransferError::HttpStatus { status: 429 | 503, retry_after_secs, .. } = &err
+                    && max_attempts > 1
+                {
+                    let started = *first_throttle_at.get_or_insert_with(Instant::now);
+                    throttle_attempts += 1;
+                    if throttle_attempts < THROTTLE_MAX_ATTEMPTS && started.elapsed() < THROTTLE_MAX_WINDOW {
+                        if sources.len() > 1 {
+                            source_idx = (source_idx + 1) % sources.len();
+                        }
+                        let backoff = match retry_after_secs {
+                            Some(sec) => Duration::from_secs(u64::from((*sec).clamp(1, MAX_RETRY_AFTER_SECS))),
+                            None => compute_backoff(
+                                spec.limits.base_backoff_ms,
+                                spec.limits.max_backoff_ms,
+                                throttle_attempts - 1,
+                            ),
+                        };
+                        interruptible_sleep(backoff, cancel)?;
                         continue;
                     }
                     return Err(err);
@@ -215,10 +242,9 @@ pub(crate) fn download_file_with_arc(
                     return Err(err);
                 }
 
-                last_error = Some(err);
                 attempt += 1;
                 if attempt >= max_attempts {
-                    break;
+                    return Err(err);
                 }
                 if sources.len() > 1 {
                     source_idx = (source_idx + 1) % sources.len();
@@ -228,10 +254,6 @@ pub(crate) fn download_file_with_arc(
             }
         }
     }
-
-    Err(last_error.unwrap_or_else(|| TransferError::SourceExhausted {
-        reason: "download exhausted all retry attempts".to_owned(),
-    }))
 }
 
 pub(crate) fn order_sources(sources: &[TransferSource]) -> Vec<TransferSource> {

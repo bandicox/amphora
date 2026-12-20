@@ -272,7 +272,7 @@ class DownloaderTest {
     }
 
     @Test
-    fun `ArchiveJob and multi-worker TransferSession run end-to-end over HTTP via HttpUrlConnectionByteFetcher`() {
+    fun `ArchiveJob and multi-worker TransferSession run end-to-end over HTTP via OkHttpByteFetcher`() {
         val zipBytes =
             ByteArrayOutputStream().use { bos ->
                 ZipOutputStream(bos).use { zos ->
@@ -304,7 +304,7 @@ class DownloaderTest {
                 spec =
                 ArchiveJobSpec(
                     opId = "android-zip-op",
-                    sources = listOf(TransferSource("local", baseUrl, emptyList(), 10u)),
+                    sources = listOf(TransferSource("local", baseUrl, "", emptyList(), 10u)),
                     urlPath = "/archive.zip",
                     partPath = File(temp.root, "archive.zip.part").path,
                     destDir = archiveDest.path,
@@ -318,7 +318,7 @@ class DownloaderTest {
                     allowSymlinks = false,
                     limits = TransferLimits(1u, 2u, 0uL, 0uL, 0uL, 0uL, null),
                 ),
-                fetcher = HttpUrlConnectionByteFetcher("AmphoraTest"),
+                fetcher = OkHttpByteFetcher("AmphoraTest"),
                 observer = noOpObserver,
                 cancel = CancelToken(),
             )
@@ -359,7 +359,7 @@ class DownloaderTest {
                     opId = "android-chunk-op",
                     destDir = chunkDest.path,
                     stateDir = chunkState.path,
-                    sources = listOf(TransferSource("local", baseUrl, emptyList(), 10u)),
+                    sources = listOf(TransferSource("local", baseUrl, "", emptyList(), 10u)),
                     files =
                     listOf(
                         FileItemSpec(
@@ -379,7 +379,7 @@ class DownloaderTest {
             val futures =
                 (0 until 4).map {
                     pool.submit {
-                        session.runWorker(HttpUrlConnectionByteFetcher("AmphoraTest"), noOpObserver)
+                        session.runWorker(OkHttpByteFetcher("AmphoraTest"), noOpObserver)
                     }
                 }
             futures.forEach { it.get() }
@@ -429,5 +429,61 @@ class DownloaderTest {
         } catch (e: java.io.IOException) {
             assertTrue(e.message.orEmpty().contains("HTTPS or loopback HTTP"))
         }
+    }
+
+    @Test
+    fun `OkHttpByteFetcher coalesces 8 KiB reads into 256 KiB JNA writes with urlQuery and 401 refresh`() {
+        val oneMiB = ByteArray(1024 * 1024) { (it * 17 + 9).toByte() }
+        val seenQueries = mutableListOf<String?>()
+        server.createContext("/trickle") { ex ->
+            seenQueries += ex.requestURI.rawQuery
+            if (ex.requestURI.rawQuery != "token=fresh") {
+                ex.sendResponseHeaders(401, -1)
+                ex.close()
+                return@createContext
+            }
+            ex.sendResponseHeaders(200, oneMiB.size.toLong())
+            ex.responseBody.use { out ->
+                var pos = 0
+                while (pos < oneMiB.size) {
+                    val step = minOf(8 * 1024, oneMiB.size - pos)
+                    out.write(oneMiB, pos, step)
+                    out.flush()
+                    pos += step
+                }
+            }
+        }
+
+        val fetcher = OkHttpByteFetcher("AmphoraTest")
+        val dest = File(temp.root, "trickle.part")
+        val refreshObserver =
+            object : TransferObserver {
+                override fun onProgress(progress: TransferProgress) {}
+
+                override fun onSourceAuthExpired(sourceId: String): TransferSource =
+                    TransferSource(sourceId, baseUrl, "?token=fresh", emptyList(), 10u)
+            }
+        build.amphora.core.downloadFile(
+            spec =
+            build.amphora.core.FileDownloadSpec(
+                sources = listOf(TransferSource("local", baseUrl, "?token=stale", emptyList(), 10u)),
+                urlPath = "/trickle",
+                partPath = dest.path,
+                expectedSize = oneMiB.size.toULong(),
+                maxDownloadBytes = oneMiB.size.toULong(),
+                limits = TransferLimits(1u, 2u, 0uL, 0uL, 0uL, 0uL, null),
+            ),
+            fetcher = fetcher,
+            observer = refreshObserver,
+            cancel = CancelToken(),
+        )
+
+        assertArrayEquals(oneMiB, dest.readBytes())
+        assertEquals(listOf("token=stale", "token=fresh"), seenQueries)
+        assertEquals(
+            "1 MiB delivered in 128 x 8 KiB TCP writes must coalesce into exactly 4 x 256 KiB JNA crossings",
+            4L,
+            fetcher.jnaWriteCount.get(),
+        )
     }
 }

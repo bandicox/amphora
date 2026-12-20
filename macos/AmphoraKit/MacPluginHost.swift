@@ -7,7 +7,7 @@ import Security
 /// Shares a single ephemeral `URLSession`, enforces `request.allowedDomains` (plus
 /// `request.allowLoopbackTest` in tests) on initial URLs and every 30x redirect hop,
 /// strips `Authorization`/`Proxy-Authorization`/`Cookie` on cross-authority redirects,
-/// respects `request.followRedirects == false`, caps response bodies at 4 MiB, and
+/// respects `request.followRedirects == false`, caps response bodies at 32 MiB, and
 /// cooperatively polls `CancelToken` every 50 ms.
 public final class URLSessionPluginHttpClient: PluginHttpClient, @unchecked Sendable {
     private let defaultUserAgent: String
@@ -290,7 +290,7 @@ public final class MacPluginHost: Sendable {
 }
 
 private final class PluginHttpTaskContext: @unchecked Sendable {
-    static let maxResponseBytes = 4 * 1024 * 1024
+    static let maxResponseBytes = 32 * 1024 * 1024
     static let maxRedirects = 5
 
     let cancel: CancelToken

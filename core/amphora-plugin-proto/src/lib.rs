@@ -148,12 +148,19 @@ pub enum ErrorCode {
 // Host -> Plugin Events
 // ---------------------------------------------------------------------------
 
+/// Current host plugin protocol version advertised in `InitEvent` (Stage E1 P-5).
+pub const HOST_PROTOCOL_VERSION: u32 = 1;
+
 #[derive(Clone, PartialEq, Message)]
 pub struct InitEvent {
     #[prost(string, tag = "1")]
     pub locale: String,
     #[prost(string, tag = "2")]
     pub api_base_override: String,
+    #[prost(uint32, tag = "3")]
+    pub host_protocol_version: u32,
+    #[prost(bytes = "vec", tag = "4")]
+    pub rng_seed: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -306,6 +313,50 @@ pub struct SourceAuthExpiredEvent {
     pub source_id: String,
 }
 
+#[derive(Clone, PartialEq, Message)]
+pub struct WsOpenedEvent {
+    #[prost(uint64, tag = "1")]
+    pub conn_id: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct WsMessageEvent {
+    #[prost(uint64, tag = "1")]
+    pub conn_id: u64,
+    #[prost(bool, tag = "2")]
+    pub binary: bool,
+    #[prost(bytes = "vec", tag = "3")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct WsClosedEvent {
+    #[prost(uint64, tag = "1")]
+    pub conn_id: u64,
+    #[prost(uint32, tag = "2")]
+    pub code: u32,
+    #[prost(string, tag = "3")]
+    pub reason: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct TimerFiredEvent {
+    #[prost(uint64, tag = "1")]
+    pub timer_id: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct SecretValueEvent {
+    #[prost(uint64, tag = "1")]
+    pub req_id: u64,
+    #[prost(string, tag = "2")]
+    pub slot: String,
+    #[prost(bool, tag = "3")]
+    pub found: bool,
+    #[prost(string, tag = "4")]
+    pub value: String,
+}
+
 #[derive(Clone, PartialEq, Oneof)]
 pub enum PluginEventPayload {
     #[prost(message, tag = "1")]
@@ -338,17 +389,36 @@ pub enum PluginEventPayload {
     TransferDone(TransferDoneEvent),
     #[prost(message, tag = "15")]
     SourceAuthExpired(SourceAuthExpiredEvent),
+    #[prost(message, tag = "16")]
+    WsOpened(WsOpenedEvent),
+    #[prost(message, tag = "17")]
+    WsMessage(WsMessageEvent),
+    #[prost(message, tag = "18")]
+    WsClosed(WsClosedEvent),
+    #[prost(message, tag = "19")]
+    TimerFired(TimerFiredEvent),
+    #[prost(message, tag = "20")]
+    SecretValue(SecretValueEvent),
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct PluginEvent {
-    #[prost(oneof = "PluginEventPayload", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15")]
+    #[prost(
+        oneof = "PluginEventPayload",
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+    )]
     pub payload: Option<PluginEventPayload>,
+    #[prost(uint64, tag = "100")]
+    pub now_epoch_ms: u64,
 }
 
 impl PluginEvent {
     pub fn new(payload: PluginEventPayload) -> Self {
-        Self { payload: Some(payload) }
+        Self { payload: Some(payload), now_epoch_ms: 0 }
+    }
+
+    pub fn with_timestamp(payload: PluginEventPayload, now_epoch_ms: u64) -> Self {
+        Self { payload: Some(payload), now_epoch_ms }
     }
 }
 
@@ -384,6 +454,10 @@ pub struct PromptAuthEffect {
     pub help_label: String,
     #[prost(message, repeated, tag = "6")]
     pub fields: Vec<AuthField>,
+    #[prost(string, tag = "7")]
+    pub qr_url: String,
+    #[prost(bool, tag = "8")]
+    pub allow_updates: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -490,6 +564,128 @@ pub struct UpdateTransferSourceEffect {
     pub source_id: String,
     #[prost(string, tag = "3")]
     pub url: String,
+    #[prost(string, tag = "4")]
+    pub url_query: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct WsConnectEffect {
+    #[prost(uint64, tag = "1")]
+    pub conn_id: u64,
+    #[prost(string, tag = "2")]
+    pub url: String,
+    #[prost(message, repeated, tag = "3")]
+    pub headers: Vec<HttpHeader>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct WsSendEffect {
+    #[prost(uint64, tag = "1")]
+    pub conn_id: u64,
+    #[prost(bool, tag = "2")]
+    pub binary: bool,
+    #[prost(bytes = "vec", tag = "3")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct WsCloseEffect {
+    #[prost(uint64, tag = "1")]
+    pub conn_id: u64,
+    #[prost(uint32, tag = "2")]
+    pub code: u32,
+    #[prost(string, tag = "3")]
+    pub reason: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct SetTimerEffect {
+    #[prost(uint64, tag = "1")]
+    pub timer_id: u64,
+    #[prost(uint64, tag = "2")]
+    pub delay_ms: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct SecretPutEffect {
+    #[prost(string, tag = "1")]
+    pub slot: String,
+    #[prost(string, tag = "2")]
+    pub value: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct SecretGetEffect {
+    #[prost(uint64, tag = "1")]
+    pub req_id: u64,
+    #[prost(string, tag = "2")]
+    pub slot: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct TransferJobSource {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(string, tag = "2")]
+    pub base_url: String,
+    #[prost(string, tag = "3")]
+    pub url_query: String,
+    #[prost(message, repeated, tag = "4")]
+    pub headers: Vec<KeyValue>,
+    #[prost(uint32, tag = "5")]
+    pub weight: u32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct TransferJobPiece {
+    #[prost(bytes = "vec", tag = "1")]
+    pub id_bytes: Vec<u8>,
+    #[prost(uint64, tag = "2")]
+    pub file_offset: u64,
+    #[prost(uint32, tag = "3")]
+    pub wire_len: u32,
+    #[prost(uint32, tag = "4")]
+    pub plain_len: u32,
+    #[prost(uint32, tag = "5")]
+    pub key_idx: u32,
+    #[prost(uint32, tag = "6")]
+    pub container: u32,
+    #[prost(uint32, tag = "7")]
+    pub adler32: u32,
+    #[prost(string, tag = "8")]
+    pub url_group: String,
+    #[prost(string, tag = "9")]
+    pub explicit_url_path: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct TransferJobFile {
+    #[prost(string, tag = "1")]
+    pub rel_path: String,
+    #[prost(uint64, tag = "2")]
+    pub size: u64,
+    #[prost(bytes = "vec", tag = "3")]
+    pub whole_sha1: Vec<u8>,
+    #[prost(bool, tag = "4")]
+    pub executable: bool,
+    #[prost(message, repeated, tag = "5")]
+    pub pieces: Vec<TransferJobPiece>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct RunTransferJobEffect {
+    #[prost(string, tag = "1")]
+    pub op_id: String,
+    #[prost(message, repeated, tag = "2")]
+    pub sources: Vec<TransferJobSource>,
+    #[prost(bytes = "vec", repeated, tag = "3")]
+    pub decrypt_keys: Vec<Vec<u8>>,
+    #[prost(string, tag = "4")]
+    pub piece_url_template: String,
+    #[prost(message, repeated, tag = "5")]
+    pub files: Vec<TransferJobFile>,
+    #[prost(bool, tag = "6")]
+    pub more_batches: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -562,11 +758,28 @@ pub enum PluginEffectPayload {
     OpComplete(OpCompleteEffect),
     #[prost(message, tag = "15")]
     OpFailed(OpFailedEffect),
+    #[prost(message, tag = "16")]
+    WsConnect(WsConnectEffect),
+    #[prost(message, tag = "17")]
+    WsSend(WsSendEffect),
+    #[prost(message, tag = "18")]
+    WsClose(WsCloseEffect),
+    #[prost(message, tag = "19")]
+    SetTimer(SetTimerEffect),
+    #[prost(message, tag = "20")]
+    SecretPut(SecretPutEffect),
+    #[prost(message, tag = "21")]
+    SecretGet(SecretGetEffect),
+    #[prost(message, tag = "22")]
+    RunTransferJob(RunTransferJobEffect),
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct PluginEffect {
-    #[prost(oneof = "PluginEffectPayload", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15")]
+    #[prost(
+        oneof = "PluginEffectPayload",
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22"
+    )]
     pub payload: Option<PluginEffectPayload>,
 }
 
@@ -647,5 +860,84 @@ mod tests {
         let decoded_batch = PluginEffectBatch::decode(encoded.as_slice()).expect("decode batch");
         assert_eq!(decoded_batch, batch);
         assert_eq!(unpack_ptr_len(pack_ptr_len(0x1234_5678, 0x0000_0200)), (0x1234_5678, 0x0000_0200));
+    }
+
+    /// Stage E1 Criterion #4 & P-5 guard: verifies `proto/amphora_plugin_v1.proto`
+    /// stays in lockstep with Rust `prost` definitions and tracks exact event/effect counts.
+    #[test]
+    fn proto_schema_parity_and_e1_criterion_4_branch_budget() {
+        let proto = include_str!("../proto/amphora_plugin_v1.proto");
+        let count_oneof_branches = |msg_name: &str| -> Vec<(String, u32)> {
+            let marker = format!("message {msg_name} {{");
+            let start = proto.find(&marker).expect("message header in .proto");
+            let rest = &proto[start..];
+            let oneof_start = rest.find("oneof payload {").expect("oneof payload in .proto");
+            let body = &rest[oneof_start + "oneof payload {".len()..];
+            let end = body.find('}').expect("closing brace of oneof");
+            body[..end]
+                .lines()
+                .filter_map(|line| {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() || trimmed.starts_with("//") {
+                        return None;
+                    }
+                    let (lhs, rhs) = trimmed.split_once('=')?;
+                    let tag: u32 = rhs.trim().trim_end_matches(';').parse().ok()?;
+                    let name = lhs.split_whitespace().last()?.to_owned();
+                    Some((name, tag))
+                })
+                .collect()
+        };
+
+        let event_branches = count_oneof_branches("PluginEvent");
+        let effect_branches = count_oneof_branches("PluginEffect");
+        assert_eq!(event_branches.len(), 20, "frozen E1 baseline has 20 PluginEvent branches");
+        assert_eq!(effect_branches.len(), 22, "frozen E1 baseline has 22 PluginEffect branches");
+        // Criterion #4 hard ceiling: frozen 42 + at most 2 unexpected additions = 44
+        assert!(event_branches.len() + effect_branches.len() <= 44);
+        for (i, (_, tag)) in event_branches.iter().enumerate() {
+            assert_eq!(*tag, (i + 1) as u32, "PluginEvent tags must stay contiguous 1..=20");
+        }
+        for (i, (_, tag)) in effect_branches.iter().enumerate() {
+            assert_eq!(*tag, (i + 1) as u32, "PluginEffect tags must stay contiguous 1..=22");
+        }
+
+        // Roundtrip all 5 new E1 events and 7 new E1 effects + envelope timestamp
+        let ws_ev = PluginEvent::with_timestamp(
+            PluginEventPayload::WsMessage(WsMessageEvent { conn_id: 1, binary: true, data: vec![1, 2, 3] }),
+            1_766_188_800_000,
+        );
+        assert_eq!(PluginEvent::decode(ws_ev.encode_to_vec().as_slice()).unwrap(), ws_ev);
+        let xfer_eff = PluginEffect::new(PluginEffectPayload::RunTransferJob(RunTransferJobEffect {
+            op_id: "op-xfer".to_owned(),
+            sources: vec![TransferJobSource {
+                id: "s1".to_owned(),
+                base_url: "https://cdn.example".to_owned(),
+                url_query: "token=abc".to_owned(),
+                headers: Vec::new(),
+                weight: 10,
+            }],
+            decrypt_keys: vec![vec![0xAA; 32]],
+            piece_url_template: "/depot/{group}/chunk/{id_hex}".to_owned(),
+            files: vec![TransferJobFile {
+                rel_path: "bin/app.exe".to_owned(),
+                size: 4096,
+                whole_sha1: vec![0x11; 20],
+                executable: true,
+                pieces: vec![TransferJobPiece {
+                    id_bytes: vec![0x22; 20],
+                    file_offset: 0,
+                    wire_len: 1024,
+                    plain_len: 4096,
+                    key_idx: 1,
+                    container: 1,
+                    adler32: 0x1234_5678,
+                    url_group: "731".to_owned(),
+                    explicit_url_path: String::new(),
+                }],
+            }],
+            more_batches: false,
+        }));
+        assert_eq!(PluginEffect::decode(xfer_eff.encode_to_vec().as_slice()).unwrap(), xfer_eff);
     }
 }

@@ -12,46 +12,55 @@
 //! - Native 5-stage decode pipeline (decrypt → unwrap → decompress → checksum)
 //! - Whole-file verification (clearing poisoned state on mismatch) and case-insensitive atomic commit
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::archive::{CancelToken, normalize_rel_path, remove_tree_best_effort};
-use crate::crypto::hex_encode;
+use crate::crypto::{decode_hex, hex_encode};
 use crate::transfer::codec::{decode_piece_slice, verify_reader_check};
 use crate::transfer::model::{
     ByteFetcher, FetchRequest, FileItemSpec, MAX_UNCOMPRESSED_PIECE_BYTES, MAX_WIRE_PIECE_BYTES, RateLimiter,
     TransferError, TransferJobSpec, TransferObserver, TransferPhase, TransferProgress, TransferSource,
     TransferStreamSink, TransferSummary, build_request_url, check_disk_space, interruptible_sleep,
 };
-use crate::transfer::stream::{compute_backoff, order_sources};
+use crate::transfer::stream::{
+    MAX_RETRY_AFTER_SECS, THROTTLE_MAX_ATTEMPTS, THROTTLE_MAX_WINDOW, compute_backoff, order_sources,
+};
 
-const CHECKPOINT_FLUSH_INTERVAL: u64 = 24;
+const CHECKPOINT_FLUSH_PIECES: u64 = 24;
+const CHECKPOINT_FLUSH_INTERVAL: Duration = Duration::from_secs(4);
 const MAX_AUTH_REFRESHES_PER_SOURCE: u32 = 2;
 static CHECKPOINT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Compact bitset-encoded checkpoint (Stage E1 T-1): avoids serializing O(N) file
+/// metadata and completed single-piece arrays on every flush.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CheckpointDoc {
+    version: u32,
     op_id: String,
     spec_fingerprint: String,
-    file_sizes: Vec<u64>,
-    piece_counts: Vec<usize>,
-    committed_files: Vec<bool>,
-    /// Per-file sorted indices of completed pieces durably flushed to staging `.part`.
-    done_pieces: Vec<Vec<usize>>,
+    file_count: usize,
+    /// Packed LSB-first bitset (hex) of committed files (`1` = committed to `dest_dir`).
+    committed_bits_hex: String,
+    /// Only uncommitted files that have at least one completed piece: `file_idx -> packed bitset hex`.
+    partial_pieces: BTreeMap<usize, String>,
 }
 
 struct PieceTask {
     file_idx: usize,
     piece_idx: usize,
     attempts: u32,
+    throttle_attempts: u32,
+    first_throttle_at: Option<Instant>,
     preferred_source_idx: usize,
 }
 
@@ -63,7 +72,6 @@ struct SchedulerState {
     queue: VecDeque<PieceTask>,
     committed_files: Vec<bool>,
     done_pieces: Vec<Vec<bool>>,
-    dirty_part_files: HashSet<usize>,
     remaining_per_file: Vec<usize>,
     bytes_done: u64,
     bytes_total: u64,
@@ -74,7 +82,15 @@ struct SchedulerState {
     files_done: u64,
     files_total: u64,
     since_checkpoint: u64,
+    last_checkpoint_at: Instant,
     fatal_error: Option<TransferError>,
+}
+
+/// Cached per-directory case-insensitive entry map (`dir -> { lowercase_name -> real_name }`),
+/// eliminating O(N^2) `read_dir` scans during small-file commits (Stage E1 T-1).
+#[derive(Default)]
+struct DirCaseCache {
+    entries: HashMap<PathBuf, HashMap<String, String>>,
 }
 
 /// Multi-worker crash-resumable chunked transfer session.
@@ -88,11 +104,11 @@ pub struct TransferSession {
     checkpoint_path: PathBuf,
     cancel: Arc<CancelToken>,
     rate_limiter: Option<Arc<RateLimiter>>,
-    /// Serializes `403` source-auth refresh across workers to avoid stampedes.
+    /// Serializes `401`/`403` source-auth refresh across workers to avoid stampedes.
     auth_refresh_lock: Mutex<()>,
-    /// Serializes case-insensitive directory creation + final file commit.
-    commit_fs_lock: Mutex<()>,
-    /// Serializes dirty `.part` `sync_data()` + monotonic checkpoint writes.
+    /// Serializes case-insensitive directory creation + final file commit + DirCaseCache.
+    commit_fs_lock: Mutex<DirCaseCache>,
+    /// Serializes monotonic checkpoint atomic writes (batched every 24 pieces or 4 seconds).
     checkpoint_lock: Mutex<()>,
     state: Mutex<SchedulerState>,
 }
@@ -125,7 +141,7 @@ impl TransferSession {
         let sources = order_sources(&spec.sources);
         for src in &sources {
             if !src.base_url.trim().is_empty() {
-                let _ = build_request_url(&src.base_url, "")?;
+                let _ = build_request_url(&src.base_url, "", &src.url_query)?;
             }
         }
 
@@ -166,7 +182,7 @@ impl TransferSession {
             let mut spans: Vec<(u64, u64)> = Vec::with_capacity(file.pieces.len());
             for piece in &file.pieces {
                 for src in &sources {
-                    let _ = build_request_url(&src.base_url, &piece.url_path)?;
+                    let _ = build_request_url(&src.base_url, &piece.url_path, &src.url_query)?;
                 }
                 if let Some(range) = piece.range
                     && let Some(end) = range.end_inclusive
@@ -253,11 +269,19 @@ impl TransferSession {
         let mut files_done = 0u64;
         let mut bytes_remaining_for_space = 0u64;
 
-        for (file_idx, file) in spec.files.iter().enumerate() {
+        // Schedule larger multi-piece files before small single-piece files so all worker
+        // threads stay saturated without leaving a large tail file at the end (Stage E1 T-1).
+        let mut file_order: Vec<usize> = (0..spec.files.len()).collect();
+        file_order.sort_by(|&a, &b| spec.files[b].size.cmp(&spec.files[a].size).then_with(|| a.cmp(&b)));
+
+        let committed_bits = loaded_cp.as_ref().and_then(|cp| decode_hex(&cp.committed_bits_hex));
+        let mut dir_cache = DirCaseCache::default();
+
+        for &file_idx in &file_order {
+            let file = &spec.files[file_idx];
             let rel = &normalized_paths[file_idx];
-            if let Some(cp) = &loaded_cp
-                && cp.committed_files.get(file_idx).copied().unwrap_or(false)
-                && existing_committed_matches(&dest_dir, rel, file.size)
+            if committed_bits.as_ref().is_some_and(|bits| bit_is_set(bits, file_idx))
+                && existing_committed_matches(&dest_dir, rel, file.size, &mut dir_cache)
             {
                 committed_files[file_idx] = true;
                 done_pieces[file_idx].fill(true);
@@ -273,10 +297,11 @@ impl TransferSession {
             let staging_ready = fs::metadata(&part_path).map(|m| m.is_file() && m.len() == file.size).unwrap_or(false);
             if staging_ready
                 && let Some(cp) = &loaded_cp
-                && let Some(saved_done) = cp.done_pieces.get(file_idx)
+                && let Some(piece_hex) = cp.partial_pieces.get(&file_idx)
+                && let Some(piece_bits) = decode_hex(piece_hex)
             {
-                for &pidx in saved_done {
-                    if pidx < done_pieces[file_idx].len() && !done_pieces[file_idx][pidx] {
+                for pidx in 0..file.pieces.len() {
+                    if bit_is_set(&piece_bits, pidx) && !done_pieces[file_idx][pidx] {
                         done_pieces[file_idx][pidx] = true;
                         remaining_per_file[file_idx] = remaining_per_file[file_idx].saturating_sub(1);
                         pieces_done += 1;
@@ -295,6 +320,8 @@ impl TransferSession {
                         file_idx,
                         piece_idx,
                         attempts: 0,
+                        throttle_attempts: 0,
+                        first_throttle_at: None,
                         preferred_source_idx: (file_idx + piece_idx) % sources.len(),
                     });
                 }
@@ -303,8 +330,10 @@ impl TransferSession {
 
         check_disk_space(bytes_remaining_for_space, &spec.limits)?;
 
+        // Pre-allocate staging files ONLY for multi-piece files (concurrent positional writes);
+        // single-piece files create their staging file lazily on write (avoids 20k startup creates).
         for (file_idx, file) in spec.files.iter().enumerate() {
-            if committed_files[file_idx] || file.pieces.is_empty() {
+            if committed_files[file_idx] || file.pieces.len() <= 1 {
                 continue;
             }
             let part_path = staging_file_path(&staging_dir, file_idx);
@@ -328,7 +357,7 @@ impl TransferSession {
             cancel,
             rate_limiter,
             auth_refresh_lock: Mutex::new(()),
-            commit_fs_lock: Mutex::new(()),
+            commit_fs_lock: Mutex::new(dir_cache),
             checkpoint_lock: Mutex::new(()),
             state: Mutex::new(SchedulerState {
                 sources,
@@ -338,7 +367,6 @@ impl TransferSession {
                 queue,
                 committed_files,
                 done_pieces,
-                dirty_part_files: HashSet::new(),
                 remaining_per_file,
                 bytes_done,
                 bytes_total,
@@ -349,6 +377,7 @@ impl TransferSession {
                 files_done,
                 files_total,
                 since_checkpoint: 0,
+                last_checkpoint_at: Instant::now(),
                 fatal_error: None,
             }),
         }))
@@ -392,7 +421,7 @@ impl TransferSession {
 
             let file_spec = &self.spec.files[task.file_idx];
             let piece_spec = &file_spec.pieces[task.piece_idx];
-            let url = build_request_url(&src.base_url, &piece_spec.url_path)?;
+            let url = build_request_url(&src.base_url, &piece_spec.url_path, &src.url_query)?;
             let req = FetchRequest {
                 url,
                 headers: src.headers.clone(),
@@ -441,7 +470,6 @@ impl TransferSession {
                         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         if !st.done_pieces[task.file_idx][task.piece_idx] {
                             st.done_pieces[task.file_idx][task.piece_idx] = true;
-                            st.dirty_part_files.insert(task.file_idx);
                             st.remaining_per_file[task.file_idx] =
                                 st.remaining_per_file[task.file_idx].saturating_sub(1);
                             st.pieces_done += 1;
@@ -460,22 +488,23 @@ impl TransferSession {
                             files_done: st.files_done,
                             files_total: st.files_total,
                         };
-                        let flush = st.since_checkpoint >= CHECKPOINT_FLUSH_INTERVAL;
+                        let flush = st.since_checkpoint >= CHECKPOINT_FLUSH_PIECES
+                            || st.last_checkpoint_at.elapsed() >= CHECKPOINT_FLUSH_INTERVAL;
                         if flush {
                             st.since_checkpoint = 0;
+                            st.last_checkpoint_at = Instant::now();
                         }
                         (progress, ready_to_commit, flush)
                     };
-
-                    if should_flush_cp {
-                        self.flush_checkpoint_durable();
-                    }
-                    observer.on_progress(progress);
 
                     if should_commit_file && let Err(err) = self.commit_file(task.file_idx, observer.as_ref()) {
                         self.record_fatal(err.clone());
                         return Err(err);
                     }
+                    if should_flush_cp {
+                        self.flush_checkpoint_durable();
+                    }
+                    observer.on_progress(progress);
                 }
                 Err(TransferError::Cancelled) => {
                     {
@@ -486,11 +515,40 @@ impl TransferSession {
                     return Err(TransferError::Cancelled);
                 }
                 Err(err) => {
-                    if let TransferError::HttpStatus { status: 403, .. } = &err {
+                    if let TransferError::HttpStatus { status: 401 | 403, .. } = &err {
                         let refreshed = self.try_refresh_source(sidx, sgen, observer.as_ref())?;
                         if refreshed {
                             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                             st.queue.push_front(task);
+                            continue;
+                        }
+                    }
+
+                    // Dedicated cold-chunk / rate-limit retry window (429 / 503, Stage E1 T-3):
+                    // tolerates up to 24 retries / 95 s without burning normal error attempts or blacklisting healthy CDNs.
+                    if let TransferError::HttpStatus { status: 429 | 503, retry_after_secs, .. } = &err
+                        && max_attempts > 1
+                    {
+                        let started = *task.first_throttle_at.get_or_insert_with(Instant::now);
+                        task.throttle_attempts += 1;
+                        if task.throttle_attempts < THROTTLE_MAX_ATTEMPTS && started.elapsed() < THROTTLE_MAX_WINDOW {
+                            let backoff = match retry_after_secs {
+                                Some(sec) => Duration::from_secs(u64::from((*sec).clamp(1, MAX_RETRY_AFTER_SECS))),
+                                None => compute_backoff(
+                                    self.spec.limits.base_backoff_ms,
+                                    self.spec.limits.max_backoff_ms,
+                                    task.throttle_attempts - 1,
+                                ),
+                            };
+                            if let Err(cancel_err) = interruptible_sleep(backoff, &self.cancel) {
+                                self.flush_checkpoint_durable();
+                                return Err(cancel_err);
+                            }
+                            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                            let source_len = st.sources.len();
+                            task.preferred_source_idx = (sidx + 1) % source_len;
+                            st.next_source_rr = (st.next_source_rr + 1) % source_len;
+                            st.queue.push_back(task);
                             continue;
                         }
                     }
@@ -626,7 +684,7 @@ impl TransferSession {
 
         if let Some(updated) = observer.on_source_auth_expired(source_id) {
             if !updated.base_url.trim().is_empty() {
-                let _ = build_request_url(&updated.base_url, "")?;
+                let _ = build_request_url(&updated.base_url, "", &updated.url_query)?;
             }
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.sources[source_idx] = updated;
@@ -661,11 +719,7 @@ impl TransferSession {
         let part_path = staging_file_path(&self.staging_dir, file_idx);
 
         if file_spec.pieces.is_empty() {
-            let f = OpenOptions::new().write(true).create(true).truncate(true).open(&part_path)?;
-            f.sync_data()?;
-        } else {
-            let f = OpenOptions::new().read(true).write(true).open(&part_path)?;
-            f.sync_data()?;
+            let _ = OpenOptions::new().write(true).create(true).truncate(true).open(&part_path)?;
         }
 
         if let Some(check) = &file_spec.whole_check {
@@ -695,8 +749,8 @@ impl TransferSession {
         }
 
         {
-            let _fs_guard = self.commit_fs_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let target_path = resolve_case_insensitive_target(&self.dest_dir, rel)?;
+            let mut dir_cache = self.commit_fs_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let target_path = resolve_case_insensitive_target(&self.dest_dir, rel, &mut dir_cache)?;
             if fs::rename(&part_path, &target_path).is_err() {
                 let parent = target_path.parent().unwrap_or(&self.dest_dir);
                 let seq = CHECKPOINT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -710,7 +764,6 @@ impl TransferSession {
                         perms.set_mode(0o700);
                         fs::set_permissions(&tmp, perms)?;
                     }
-                    dst.sync_data()?;
                     fs::rename(&tmp, &target_path)?;
                     Ok(())
                 })();
@@ -720,18 +773,19 @@ impl TransferSession {
                 }
                 let _ = fs::remove_file(&part_path);
             }
+            if let (Some(parent), Some(name)) = (target_path.parent(), target_path.file_name().and_then(|n| n.to_str()))
+            {
+                dir_cache.record(parent, name);
+            }
         }
 
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if !st.committed_files[file_idx] {
                 st.committed_files[file_idx] = true;
-                st.dirty_part_files.remove(&file_idx);
                 st.files_done += 1;
-                st.since_checkpoint = 0;
             }
         }
-        self.flush_checkpoint_durable();
         Ok(())
     }
 
@@ -740,7 +794,6 @@ impl TransferSession {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let cleared = st.done_pieces[file_idx].iter().filter(|&&d| d).count() as u64;
             st.done_pieces[file_idx].fill(false);
-            st.dirty_part_files.remove(&file_idx);
             st.remaining_per_file[file_idx] = st.done_pieces[file_idx].len();
             st.pieces_done = st.pieces_done.saturating_sub(cleared);
             st.since_checkpoint = 0;
@@ -755,24 +808,16 @@ impl TransferSession {
         }
     }
 
-    /// Serializes dirty `.part` `sync_data()` BEFORE atomically writing `checkpoint.json`,
-    /// guaranteeing crash durability (no zero-holes) and monotonic snapshot ordering.
+    /// Atomically writes the compact bitset checkpoint (batched every 24 pieces or 4 seconds,
+    /// plus on cancel/completion/poison reset; no per-file fsync storm, Stage E1 T-1).
     fn flush_checkpoint_durable(&self) {
         let _cp_guard = self.checkpoint_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (dirty, doc) = {
+        let doc = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let dirty: Vec<usize> = st.dirty_part_files.drain().collect();
             st.since_checkpoint = 0;
-            let doc = build_checkpoint_doc(&self.spec, &self.spec_fingerprint, &st);
-            (dirty, doc)
+            st.last_checkpoint_at = Instant::now();
+            build_checkpoint_doc(&self.spec, &self.spec_fingerprint, &st)
         };
-        // Flush staging file data to storage BEFORE recording those pieces in checkpoint.json.
-        for file_idx in dirty {
-            let part = staging_file_path(&self.staging_dir, file_idx);
-            if let Ok(f) = OpenOptions::new().write(true).open(&part) {
-                let _ = f.sync_data();
-            }
-        }
         let _ = write_checkpoint_atomic(&self.checkpoint_path, &doc);
     }
 }
@@ -794,7 +839,7 @@ fn staging_file_path(staging_dir: &Path, file_idx: usize) -> PathBuf {
 }
 
 fn write_piece_at(part_path: &Path, offset: u64, bytes: &[u8]) -> Result<(), TransferError> {
-    let f = OpenOptions::new().write(true).open(part_path)?;
+    let f = OpenOptions::new().write(true).create(true).truncate(false).open(part_path)?;
     f.write_all_at(bytes, offset)?;
     Ok(())
 }
@@ -828,20 +873,48 @@ fn compute_spec_fingerprint(spec: &TransferJobSpec, normalized_paths: &[String])
     hex_encode(&h.finalize())
 }
 
+impl DirCaseCache {
+    fn find(&mut self, dir: &Path, seg: &str) -> Result<Option<PathBuf>, TransferError> {
+        let lower = seg.to_ascii_lowercase();
+        if let Some(map) = self.entries.get(dir) {
+            return Ok(map.get(&lower).map(|real| dir.join(real)));
+        }
+        let mut map = HashMap::new();
+        if let Ok(rd) = fs::read_dir(dir) {
+            for entry in rd {
+                let entry = entry?;
+                if let Some(name) = entry.file_name().to_str() {
+                    map.insert(name.to_ascii_lowercase(), name.to_owned());
+                }
+            }
+        }
+        let found = map.get(&lower).map(|real| dir.join(real));
+        self.entries.insert(dir.to_path_buf(), map);
+        Ok(found)
+    }
+
+    fn record(&mut self, dir: &Path, real_name: &str) {
+        self.entries.entry(dir.to_path_buf()).or_default().insert(real_name.to_ascii_lowercase(), real_name.to_owned());
+    }
+}
+
 /// Resolves a normalized relative path inside `root` preserving case on creation
-/// while matching existing directories/files case-insensitively. Rejects symlinks.
-fn resolve_case_insensitive_target(root: &Path, rel: &str) -> Result<PathBuf, TransferError> {
+/// while matching existing directories/files case-insensitively via cached lookups.
+/// Rejects symlinks.
+fn resolve_case_insensitive_target(root: &Path, rel: &str, cache: &mut DirCaseCache) -> Result<PathBuf, TransferError> {
     let parts: Vec<&str> = rel.split('/').collect();
     let (dirs, file_name) = parts.split_at(parts.len() - 1);
     let mut cur = root.to_path_buf();
 
     for &seg in dirs {
-        let matched = find_case_insensitive_entry(&cur, seg)?;
+        let matched = cache.find(&cur, seg)?;
         let next = match matched {
             Some(existing) => existing,
             None => {
                 let created = cur.join(seg);
                 fs::DirBuilder::new().mode(0o700).create(&created)?;
+                cache.record(&cur, seg);
+                cache.entries.entry(created.clone()).or_default();
                 created
             }
         };
@@ -856,7 +929,7 @@ fn resolve_case_insensitive_target(root: &Path, rel: &str) -> Result<PathBuf, Tr
     }
 
     let leaf = file_name[0];
-    let target = match find_case_insensitive_entry(&cur, leaf)? {
+    let target = match cache.find(&cur, leaf)? {
         Some(existing) => {
             let meta = fs::symlink_metadata(&existing)?;
             if meta.file_type().is_symlink() || meta.is_dir() {
@@ -872,26 +945,10 @@ fn resolve_case_insensitive_target(root: &Path, rel: &str) -> Result<PathBuf, Tr
     Ok(target)
 }
 
-fn find_case_insensitive_entry(dir: &Path, seg: &str) -> Result<Option<PathBuf>, TransferError> {
-    let exact = dir.join(seg);
-    if fs::symlink_metadata(&exact).is_ok() {
-        return Ok(Some(exact));
-    }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if let Some(name) = entry.file_name().to_str()
-            && name.eq_ignore_ascii_case(seg)
-        {
-            return Ok(Some(entry.path()));
-        }
-    }
-    Ok(None)
-}
-
-fn existing_committed_matches(dest_dir: &Path, rel: &str, expected_size: u64) -> bool {
+fn existing_committed_matches(dest_dir: &Path, rel: &str, expected_size: u64, cache: &mut DirCaseCache) -> bool {
     let mut cur = dest_dir.to_path_buf();
     for seg in rel.split('/') {
-        match find_case_insensitive_entry(&cur, seg) {
+        match cache.find(&cur, seg) {
             Ok(Some(next)) => cur = next,
             _ => return false,
         }
@@ -901,17 +958,27 @@ fn existing_committed_matches(dest_dir: &Path, rel: &str, expected_size: u64) ->
         .unwrap_or(false)
 }
 
+fn pack_bitset_hex(flags: &[bool]) -> String {
+    let mut bytes = vec![0u8; flags.len().div_ceil(8)];
+    for (idx, &flag) in flags.iter().enumerate() {
+        if flag {
+            bytes[idx / 8] |= 1u8 << (idx % 8);
+        }
+    }
+    hex_encode(&bytes)
+}
+
+fn bit_is_set(bytes: &[u8], idx: usize) -> bool {
+    bytes.get(idx / 8).is_some_and(|&b| (b & (1u8 << (idx % 8))) != 0)
+}
+
 fn load_matching_checkpoint(path: &Path, spec: &TransferJobSpec, fingerprint: &str) -> Option<CheckpointDoc> {
     let text = fs::read_to_string(path).ok()?;
     let cp: CheckpointDoc = serde_json::from_str(&text).ok()?;
-    let expected_sizes: Vec<u64> = spec.files.iter().map(|f| f.size).collect();
-    let expected_pieces: Vec<usize> = spec.files.iter().map(|f| f.pieces.len()).collect();
-    if cp.op_id != spec.op_id
+    if cp.version != 2
+        || cp.op_id != spec.op_id
         || cp.spec_fingerprint != fingerprint
-        || cp.file_sizes != expected_sizes
-        || cp.piece_counts != expected_pieces
-        || cp.committed_files.len() != spec.files.len()
-        || cp.done_pieces.len() != spec.files.len()
+        || cp.file_count != spec.files.len()
     {
         return None;
     }
@@ -919,18 +986,19 @@ fn load_matching_checkpoint(path: &Path, spec: &TransferJobSpec, fingerprint: &s
 }
 
 fn build_checkpoint_doc(spec: &TransferJobSpec, fingerprint: &str, st: &SchedulerState) -> CheckpointDoc {
-    let done_pieces = st
-        .done_pieces
-        .iter()
-        .map(|flags| flags.iter().enumerate().filter_map(|(i, &done)| done.then_some(i)).collect())
-        .collect();
+    let mut partial_pieces = BTreeMap::new();
+    for (file_idx, flags) in st.done_pieces.iter().enumerate() {
+        if !st.committed_files[file_idx] && flags.iter().any(|&d| d) {
+            partial_pieces.insert(file_idx, pack_bitset_hex(flags));
+        }
+    }
     CheckpointDoc {
+        version: 2,
         op_id: spec.op_id.clone(),
         spec_fingerprint: fingerprint.to_owned(),
-        file_sizes: spec.files.iter().map(|f| f.size).collect(),
-        piece_counts: spec.files.iter().map(|f| f.pieces.len()).collect(),
-        committed_files: st.committed_files.clone(),
-        done_pieces,
+        file_count: spec.files.len(),
+        committed_bits_hex: pack_bitset_hex(&st.committed_files),
+        partial_pieces,
     }
 }
 
@@ -945,7 +1013,6 @@ fn write_checkpoint_atomic(path: &Path, doc: &CheckpointDoc) -> io::Result<()> {
     ));
     let mut f = OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
     f.write_all(&bytes)?;
-    f.sync_data()?;
     fs::rename(&tmp, path)
 }
 
