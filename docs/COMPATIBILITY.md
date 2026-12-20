@@ -1,8 +1,8 @@
 # 兼容性矩阵（按引擎）
 
-> 结论（2026-12-05）：Y700（Adreno 830）上已实测 **15 款**真游戏 / 真负载基准（另有 AIO 合成测试）；下面的队列再补 12 款，合计 27 款，覆盖 Unity、Unreal Engine 5、RE Engine、Godot 4（C#）、.NET、商业 DX11/DX12 与 DDraw / D3D9 / OpenGL。**唯一的引擎级阻塞是 .NET Framework 程序缺 Wine Mono**（经典 osu!），已由按需组件 Wine Mono `10.4.1` 解决：FTL Galaxy S24（`20261205-072922-mono-msi-fix`）全链路通过 WineHQ 下载 / SHA-256 / `@LongLink` 解包 / 符号链接 / `winemono-support.msi` 注册（`mscorlib.dll` 桩 + `.NETFramework` + `XNA\Framework\v4.0`）与卸载，待经典 osu! 实机复测。其余问题都限于单个游戏，有按游戏修正（`recipe.json` `fixes`）或已在 runtime 修掉。
+> 结论（历史矩阵基线 2026-12-05，插件复测同步至 2026-12-20）：Y700（Adreno 830）上已实测 **15+ 款**真游戏 / 真负载基准（另有 AIO 合成测试）；下面的队列再补 12 款，覆盖 Unity、Unreal Engine 5、RE Engine、Godot 4（C#）、.NET、商业 DX11/DX12 与 DDraw / D3D9 / OpenGL。**唯一的引擎级阻塞是 .NET Framework 程序缺 Wine Mono**（经典 osu!），已由按需组件 Wine Mono `10.4.1` 解决：FTL Galaxy S24（`20261205-072922-mono-msi-fix`）全链路通过 WineHQ 下载 / SHA-256 / `@LongLink` 解包 / 符号链接 / `winemono-support.msi` 注册（`mscorlib.dll` 桩 + `.NETFramework` + `XNA\Framework\v4.0`）与卸载，待经典 osu! 实机复测。其余问题都限于单个游戏，有按游戏修正（`recipe.json` `fixes`）或已在 runtime 修掉。
 >
-> 数据全部来自 [`TRACKING.md`](TRACKING.md) 里的实测记录；这里只做按引擎的归档，不新增证据。新结果先进 `TRACKING.md`，再同步到这里。
+> 早期 `m3.4`–`m3.35` 实测证据已归档至 [`archive/TRACKING-M0-M3.35.md`](archive/TRACKING-M0-M3.35.md)，近期 `m3.38` + `.apkg` Wasm 插件实测记录见 [`TRACKING.md`](TRACKING.md)；这里只做按引擎的归档，不新增证据。新结果先进 `TRACKING.md`，再同步到这里。
 
 **列说明**：配方 = 当时的 `recipe.json` `id`；GPU 默认 Y700 Adreno 830（`HA262AAH`），其他设备另注；FPS 为原文数字（分辨率 / 画质见备注）；**修正 / 阻塞** 写需要的设置或剩下的问题；**`.foz` 池** = `https://cache.amphora.build/v1/foz/dxvk3-vkd3d3/index.json` 云端合并着色器池状态（`ShaderCacheSync`，Ed25519 `keyId=amphora-cache-2026-12`）。线上共 **14 个已签名池**：除下表 4 款外，还有 `ULTRAKILL.exe`（292 KiB）与合成基准 `AIO`、`vktest`、`presentwait` 等。
 
@@ -17,7 +17,7 @@
 | 游戏 | 版本 / API | 配方 | 结果 | 修正 / 阻塞 | `.foz` 池 |
 |---|---|---|---|---|---|
 | ✅ YARG v0.15.0 | Unity `6000.3.5f2` + MonoBleedingEdge + BASS，DX11 | `2026.12-m3.30`（Y700 + FTL S24） | FTL Galaxy S24（A750）**115.5 FPS**（`698 presents`）；Y700 内部存储 **82.2 FPS**（`142 presents`，`p50=8.40 ms`）；此前 5 s 在 `Initializing BASS...` 退出系 `wineaaudio.so` 被 `dlclose` 析构 `libaudioclient`，已于 `m3.30` 加 `-z nodelete` 根治 | `-force-d3d12` 需 `d3d12.featureLevel=12_1`（未进配方）；放 `/sdcard` FUSE 启动较慢 | 无 |
-| ✅ The Supper（`1171370`） | 32 位 Unity，DX11（Vapor 端到端） | `2026.12-m3.30` | Y700 **119.4 FPS**（`2,092 presents`，`p50=8.34 ms`，0 err） | 无 | 无 |
+| ✅ The Supper（`1171370`） | 32 位 Unity，DX11（第三方插件端到端） | `2026.12-m3.30` | Y700 **119.4 FPS**（`2,092 presents`，`p50=8.34 ms`，0 err） | 无 | 无 |
 
 Unity 自带 Mono（MonoBleedingEdge），**不依赖** Wine Mono。
 
@@ -38,8 +38,8 @@ Unity 自带 Mono（MonoBleedingEdge），**不依赖** Wine Mono。
 | 游戏 | 版本 / API | 配方 | 结果 | 修正 / 阻塞 | `.foz` 池 |
 |---|---|---|---|---|---|
 | 🟡 Thrive 1.9.0 | Godot 4.7 + C# `.NET 8` + Vulkan 1.4 | `2026.12-m3.17` | 进 3D 场景 **72.34 FPS**，HTTPS 正常，0 欠载 | SDK 自动 `icu=`；NLS 缺 `tok` 语种；CoreCLR / FEX 偶发启动异常（未根治） | 无 |
-| ✅ Psychopomp（`2771670`） | Godot 4 3D（Vapor 端到端） | `2026.12-m3.30` | Y700 **115.0 FPS**（`1,391 presents`，`p50=8.33 ms`，0 err） | 无 | 无 |
-| ✅ DOGWALK（`3775050`） | Godot 4 3D（2025，1.4 GB，Vapor 端到端） | `2026.12-m3.30` | Y700 热启 **52.2 FPS**（`1,769 presents`，`0 stalls500ms`，0 err） | 无 | 无 |
+| ✅ Psychopomp（`2771670`） | Godot 4 3D（第三方插件端到端） | `2026.12-m3.30` / `m3.38` | Y700 **115.0 FPS**（`1,391 presents`，`p50=8.33 ms`，0 err）；`m3.38` `.apkg` Wasm 插件端到端复测 **120 Hz / 8.33 ms** 稳帧（`bdb3203`） | 无 | 无 |
+| ✅ DOGWALK（`3775050`） | Godot 4 3D（2025，1.4 GB，第三方插件端到端） | `2026.12-m3.30` | Y700 热启 **52.2 FPS**（`1,769 presents`，`0 stalls500ms`，0 err） | 无 | 无 |
 
 ## .NET / XNA / FNA
 

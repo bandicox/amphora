@@ -19,13 +19,13 @@
 > [!NOTE]
 > **Active Development Organization**: Ongoing development and releases continue here under [`amphora-build`](https://github.com/amphora-build). The [`amphora-dev`](https://github.com/amphora-dev) organization is a frozen submission snapshot reserved for the **Kiroween 2026** hackathon and is locked for judging.
 
-**Amphora** is an embeddable Apache-2.0 Android SDK (`:sdk` AAR, `1.1 MiB`) for running Windows x86/x64 games natively on Android Bionic — with **zero glibc containers, zero `proot`, zero X11/Wayland, and zero PulseAudio**. It stitches Valve's **Proton 11** (`aarch64` + `arm64ec`), **FEX-Emu**, **DXVK 3.1.1**, **vkd3d-proton**, and **Mesa Turnip 26.3.1** directly onto Android's `SurfaceControl` + UBWC, `AAudio`, `memfd` `winebus`, and a clean-room Android `fsync` engine.
+**Amphora** is an embeddable Apache-2.0 Windows-game runtime SDK — centered on a shared Rust/UniFFI control plane (`core/`, `amphora-core`) with native hosts for **Android** (`:sdk` AAR, `1.1 MiB`) and **Apple Silicon macOS** (`macos/AmphoraKit`). On Android Bionic it runs Windows x86/x64 games natively with **zero glibc containers, zero `proot`, zero X11/Wayland, and zero PulseAudio**, stitching Valve's **Proton 11** (`aarch64` + `arm64ec`), **FEX-Emu**, **DXVK 3.1.1**, **vkd3d-proton**, and **Mesa Turnip 26.3.1** directly onto `SurfaceControl` + UBWC, `AAudio`, `memfd` `winebus`, and a clean-room Android `fsync` engine.
 
-| Performance (`Heaven 4.0`, Y700) | Total Footprint (Excl. Games) | Sync (`Android fsync`) | Automated Verification (`2026.12-m3.22`) |
+| Performance (`Heaven 4.0`, Y700 `m3.18`) | Total Footprint (Excl. Games, `m3.22`) | Sync (`Android fsync`) | Automated Verification (`2026.12-m3.38`) |
 |---|---|---|---|
-| **`71.97 FPS`** warm / **`75.58 FPS`** cold peak<br/>`+54–62%` vs X11 · `+25–28%` vs Wayland | **`0.59 GiB`** on disk (**`6–12×`** smaller)<br/>`85.9 MiB` download (`3.65 MiB` APK + `82.3 MiB` `.tar.xz`) | **`296×`** faster `WaitForSingleObject(0)`<br/>**`+104.5%`** DX11 score (`wineserver` `42.8% → 0–3.8%`) | **41** Y700 smoke · **9** devices / **5** OEMs<br/>**31/31** cloud Arm CI · **351+** JVM/PBT |
+| **`71.97 FPS`** warm / **`75.58 FPS`** cold peak<br/>`+54–62%` vs X11 · `+25–28%` vs Wayland | **`0.59 GiB`** on disk (**`6–12×`** smaller)<br/>`85.9 MiB` download (`3.65 MiB` APK + `82.3 MiB` `.tar.xz`) | **`296×`** faster `WaitForSingleObject(0)`<br/>**`+104.5%`** DX11 score (`wineserver` `42.8% → 0–3.8%`) | **45** Y700 smoke · **9** devices / **5** OEMs<br/>**44/44** cloud Arm CI · Rust / Swift 6 / **351+** JVM |
 
-> Verified across **9 physical devices & 5 OEMs** spanning **Adreno 730 / 735 / 740 / 750 / 830** on Android 12–16 (primary: **Lenovo Legion Y700 `HA262AAH`**, plus Samsung S25 Ultra / S24 / S23 / S23 Ultra / Tab S8 Ultra, Xiaomi 14 HyperOS arm64-only, Motorola razr+ 2024 foldable, and Google Pixel 6 + Mali GDI fix). Roadmap & full logs: [`docs/TRACKING.md`](docs/TRACKING.md) · [`docs/research/12-REWRITE-DESIGN.md`](docs/research/12-REWRITE-DESIGN.md).
+> Verified across **9 physical devices & 5 OEMs** spanning **Adreno 730 / 735 / 740 / 750 / 830** on Android 12–16 (primary: **Lenovo Legion Y700 `HA262AAH`**, plus Samsung S25 Ultra / S24 / S23 / S23 Ultra / Tab S8 Ultra, Xiaomi 14 HyperOS arm64-only, Motorola razr+ 2024 foldable, and Google Pixel / Mali / Exynos test coverage). Doc index & status: [`docs/README.md`](docs/README.md) · [`docs/TRACKING.md`](docs/TRACKING.md) · [`docs/research/12-REWRITE-DESIGN.md`](docs/research/12-REWRITE-DESIGN.md).
 
 ---
 
@@ -37,10 +37,10 @@
 
 ### Design Principles
 
-- **Opinionated Single Recipe**: Every build pins one reproducible, CI-verified runtime bundle (`sdk/src/main/assets/amphora/recipe.json`) built by the `amphora-engine` Nix Flake CI. Every setting lives in `SettingsCatalog` with documented defaults and rationale across four override layers (`Recipe Default < User Global < Per-Game Fix < User Per-Game`).
+- **Opinionated Single Recipe & Shared Control Plane**: Every build pins one reproducible, CI-verified runtime bundle (`sdk/src/main/assets/amphora/recipe.json`) built by the `amphora-engine` Nix Flake CI. The shared Rust `amphora-core` library (exposed to Kotlin/Swift via UniFFI) owns `Recipe`, the 54-item `SettingsCatalog` across four override layers (`Recipe Default < User Global < Per-Game Fix < User Per-Game`), Ed25519-signed runtime/fixes channels, resumable multi-worker transfers, and the zero-C-dependency `wasmi` `.apkg` plugin sandbox.
 - **SteamOS Engineering Without Desktop Bloat**: Follows Proton's source and per-game caching patterns (unified `FEX_DISKCACHEPATH`, Mesa-DB + DXVK/vkd3d shader caches, loaderless **Fossilize** cross-GPU pre-warming with the open [`amphora-cache`](https://github.com/amphora-build/amphora-cache) cloud shader pool, and FEX `AppOverrides`) without dragging in `proot`, `pressure-vessel`, X11, or PulseAudio.
 - **Native Bionic & Zero Platform Collisions**: Wine runs directly on Android's Bionic libc (Android 12+ / `API 31+` SDK, 16 KB page-aligned ELF). Build-time H6 checks and runtime `/proc/<pid>/maps` verification enforce zero `libandroid.so` / `libandroid_runtime.so` leakage inside Wine processes.
-- **Uncompromising Focus**: Verified Adreno 730/735/740/750/830 via Mesa Turnip only (including KGSL `CP_REG_RMW` UBWC preservation on Adreno 740, no Qualcomm system Vulkan fallback); FEX-Emu only (no Box64 compatibility shims).
+- **Uncompromising Focus**: Zero manual GPU driver pickers — `:sdk` routes Adreno GPUs to Mesa Turnip (including KGSL `CP_REG_RMW` UBWC preservation on Adreno 740) and non-Adreno GPUs to our bundled Vulkan Wrapper automatically; FEX-Emu only (no Box64 compatibility shims).
 
 ---
 
@@ -106,11 +106,11 @@ Verified with `fsyncstress64` (64-thread cross-process contention, `TerminateThr
   - **WinNative `v0.8.0-beta`**: **`3.6 GiB`** (`6.1×` larger; `581 MiB` APK, `1,141 MiB` per-game prefix).
   - **GameNative `v1.4.2`**: **`4.1 GiB`** (`6.9×` larger; `548 MiB` APK, `343 MiB` per-game prefix).
   - **DroidDeck**: **`7.0 GiB`** (`11.9×` larger; `100 MiB` APK + SteamOS rootfs/Proton/SteamRT + `1,132 MiB` compatdata, excl. `2.7 GiB` Steam games).
-- **Lossless Size Engineering (`m3.18`–`m3.22`)**: ARM64/ARM64EC 16 KB PE section alignment + `--strip-all` + `--gc-sections` + deterministic `.tar.xz` (pure-Java `org.tukaani:xz`) cut the full 1,801-file runtime (including Fossilize) from **212.1 → 82.3 MiB download (-61.2%)** and **1,010.0 → 575.7 MiB unpacked (-43.0%)**; `:sdk` dropped `material-icons-extended` (**-34 MB / -11,123 classes**) and `localeFilters` trimmed `resources.arsc` by **-81%**.
+- **Lossless Size Engineering (`m3.18`–`m3.22`) & Rust Core Extraction (`S0`+)**: ARM64/ARM64EC 16 KB PE section alignment + `--strip-all` + `--gc-sections` + deterministic `.tar.xz` cut the full 1,801-file runtime (including Fossilize) from **212.1 → 82.3 MiB download (-61.2%)** and **1,010.0 → 575.7 MiB unpacked (-43.0%)** (`m3.38` sits at `88.3 MiB` with the bundled Vulkan Wrapper); `:sdk` dropped `material-icons-extended` (**-34 MB / -11,123 classes**) and `localeFilters` trimmed `resources.arsc` by **-81%**. Streaming verified `.tar.xz` extraction subsequently moved into `amphora-core` (`~2.5×` faster than the prior Kotlin/Java `org.tukaani:xz` implementation on Y700: `4.4 s` vs `11.1 s`).
 - **Loaderless Cross-GPU Fossilize, Cloud Shaders & `m3.21`–`m3.22` Engine Fixes**: Chaining `libVkLayer_fossilize.so` directly over Turnip HAL (no Khronos loader) + [`amphora-cache`](https://github.com/amphora-build/amphora-cache) (Cloudflare Worker + R2, **95 MiB** streaming uploads / **256 MiB** R2 multipart pools, `JobScheduler` background delta uploads, `sync`/`download`/`off` switch & silent circuit breaker) pre-warms a Y700 (`A830`) `1.1 MiB` `.foz` on cold Galaxy S24 (`A750`, `1.0 s`) and Tab S8 Ultra (`A730`, `1.5 s`) with **`0 B` new shader compilation (100% cross-gen hit)** and serves an **`83.68 MiB` Street Fighter 6** pool. Turnip's KGSL `CP_REG_RMW` patch atomically preserves `TP_UBWC_FLAG_HINT`, eliminating Galaxy S23 (`A740`, Android 15 / One UI 7) black-tile UBWC corruption at **41.9 FPS vs 27.8 FPS `noubwc` (+50.7%)** with zero env vars and zero Android 13 regressions; `m3.22` also drops unused `ntoskrnl` imports in `wineandroid.drv` (fixing `WinVerifyTrust` early exits) and exposes native 3D swapchain present timestamps (`wine_drain_presents`) + first-frame `ALooper` wakeup (`framePresented`).
 - **Thin Copy-on-Write Prefixes**: Default prefix shrinks from **688 MiB → 2.9 MiB** (866 deduplicated relative links to the read-only runtime store; 4.3–6.7 MiB populated). New prefixes clone instantly without re-running `wineboot`, with kernel-safe COW on writes and `MoveFileEx(REPLACE_EXISTING)`.
 - **Hardware-Composed Zero-Copy Swapchain**: 720p `dumpsys SurfaceFlinger` confirms `usesClientComposition=false`, `composition: 2/2 (DEVICE)`, `RGBA_8888_UBWC` (and 10-bit `RGBA_1010102_UBWC` on UE5), `compressed: true` through Qualcomm DPU inline hardware rotation (`SDE Rot-inl-1/2`).
-- **Automated Test Matrix & Kiro 7/7 Suite**: **41-test** on-device smoke suite (`tools/device/smoke.sh full`: **39/39** full matrix in 172s + `crash64/32` SEH probes), **9 physical devices across 5 OEMs & 5 Snapdragon GPU generations** (`A730`/`A735`/`A740`/`A750`/`A830` + Pixel 6 / Mali GDI fix), **31/31** cloud OCI Arm `device-smoke` CI, **351+** JVM unit and property-based tests, plus `.kiro/` Steering, Skills, Hooks, Specs, Custom Agents (`recipe-auditor`, `device-diagnostician`), and pure-Python MCP server (`tools/mcp/amphora_mcp.py`, 5/5 tests).
+- **Automated Test Matrix & Diagnostics**: **45-test** full on-device smoke suite (`tools/device/smoke.sh full`), **9 physical devices across 5 OEMs & 5 Snapdragon GPU generations** (`A730`/`A735`/`A740`/`A750`/`A830` + Pixel / Mali / Exynos coverage), **44/44** cloud OCI Arm `device-smoke` CI, Rust `amphora-core` + Swift 6 `macos/smoke.sh` (20/20) + **351+** JVM unit and property-based tests, unified read-only status cockpit (`tools/amphora.py status`), and pure-Python MCP server (`tools/mcp/amphora_mcp.py`).
 
 ---
 
@@ -135,7 +135,7 @@ An objective comparison of Amphora's design against established Android Windows 
 
 ### Requirements
 
-- **Build host**: JDK 17+, Android SDK (compileSdk 37, targetSdk 36, minSdk 31)
+- **Build host**: JDK 17+, Android SDK (compileSdk 37, targetSdk 36, minSdk 31), Rust toolchain via `rustup` (pinned in [`core/rust-toolchain.toml`](core/rust-toolchain.toml))
 - **Test device**: ARM64 Android 12+ (API 31+) device with **Adreno 7xx/8xx** GPU (verified across Adreno 730 / 735 / 740 / 750 / 830 on 9 physical devices across 5 OEMs; primary reference device: Lenovo Legion Y700 `HA262AAH`, Adreno 830)
 
 ### Build, Format & Test
@@ -191,18 +191,22 @@ sdk.sessions.launch(LaunchTarget.Play(game))
 
 | Path | Description |
 |---|---|
+| [`core/`](core/) | Shared cross-platform Rust + UniFFI control plane (`amphora-core`): `Recipe`, 54-item `SettingsCatalog`, Ed25519 signed Runtime/Fixes channels, multi-worker transfer & chunk codecs (pure Rust `.tar.xz`/`.7z`), and `wasmi` `.apkg` plugin runtime |
 | [`sdk/`](sdk/) | Embeddable Android engine AAR (`build.amphora.sdk`): `RuntimeManager`, `PrefixStore`, `SettingsCatalog`, `SessionController`, `SessionService`, `SurfaceHost`, `SessionAudio`, `SessionGamepad` |
+| [`macos/`](macos/) | Apple Silicon macOS Swift 6 host library (`AmphoraKit`) and `amphora-cli` consuming `amphora-core` |
+| [`plugin-api/`](plugin-api/) · [`plugin-host/`](plugin-host/) | AIDL Companion APK contract (`:plugin-api`) and dual-transport Android plugin host (`:plugin-host`: AIDL + `.apkg` Wasm + `WasmDownloadService` FGS) |
 | [`ui/`](ui/) | Obsidian & fired-clay Jetpack Compose design system (`build.amphora.ui`) |
 | [`app/`](app/) | Thin reference shell (`build.amphora`) consuming only `:sdk` public APIs |
 | [`sample/`](sample/) | Minimal second host (`build.amphora.sample`): plain Views, depends on `:sdk` only (no `:ui`) |
-| [`tools/`](tools/) | On-device test binaries & harnesses (`smoke.sh`, `aio.sh`, `vktest`, `fextest`, `audiotest`, `tlstest`, `dnstest`, `inputtest`, `fonttest`, `cowtest`, `synctest`) |
-| [`docs/`](docs/) | Live status & verified evidence ([`TRACKING.md`](docs/TRACKING.md)), architecture decisions ([`12-REWRITE-DESIGN.md`](docs/research/12-REWRITE-DESIGN.md)), settings catalog ([`13-SETTINGS-CATALOG.md`](docs/research/13-SETTINGS-CATALOG.md)), and brand/blog assets ([`docs/assets/`](docs/assets/)) |
+| [`tools/`](tools/) | Read-only status cockpit (`amphora.py`), MCP server (`tools/mcp/`), and on-device test binaries & harnesses (`smoke.sh`, `aio.sh`, `vktest`, `fextest`, `audiotest`, `tlstest`, `dnstest`, `inputtest`, `fonttest`, `cowtest`, `synctest`) |
+| [`docs/`](docs/) | Doc index & mental models ([`README.md`](docs/README.md)), live status ([`TRACKING.md`](docs/TRACKING.md)), architecture decisions ([`12-REWRITE-DESIGN.md`](docs/research/12-REWRITE-DESIGN.md)), settings catalog ([`13-SETTINGS-CATALOG.md`](docs/research/13-SETTINGS-CATALOG.md)), dynamic content ([`DYNAMIC-CONTENT.md`](docs/DYNAMIC-CONTENT.md)), and brand/blog assets ([`docs/assets/`](docs/assets/)) |
 
 ### Companion Repositories
 
 - [`amphora-build/amphora-engine`](https://github.com/amphora-build/amphora-engine) — Pure Nix Flake build (`pins.json` single source of truth, R2-signed binary cache) producing CI runtime releases for Android and Apple Silicon macOS (Wine, FEX, DXVK, vkd3d-proton, Mesa Turnip + `CP_REG_RMW` UBWC fix, Mesa WGL/Zink, Fossilize, GStreamer/FFmpeg, GnuTLS, Noto CJK)
 - [`amphora-build/proton-wine`](https://github.com/amphora-build/proton-wine) — Valve Proton 11 Experimental (`amphora/exp-11.0-20261123b`) with Bionic, `wineandroid.drv` (UBWC, `VK_KHR_present_wait{,2}`, loaderless Fossilize layer chaining, native 3D present timestamps & first-frame callbacks), `wineaaudio.drv`, `winegstreamer`/`winedmo`, Android fsync, and `winebus/bus_android.c` patches
-- [`amphora-build/amphora-cache`](https://github.com/amphora-build/amphora-cache) — Open Cloudflare Worker + R2 crowd-sourced Fossilize cloud shader pool (95 MiB streaming uploads / 256 MiB multipart pools) with automated `fossilize-merge-db` deduplication
+- [`amphora-build/amphora-cache`](https://github.com/amphora-build/amphora-cache) — Open Cloudflare Worker + R2 Ed25519-signed CDN serving Runtime, Fixes, and crowd-sourced Fossilize cloud shader pools (95 MiB streaming uploads / 256 MiB multipart pools, automated `fossilize-merge-db` deduplication)
+- [`amphora-build/amphora-plugin-itch`](https://github.com/amphora-build/amphora-plugin-itch) · [`depotcore/depotcore`](https://github.com/depotcore/depotcore) — Reference standalone game-source companion plugin APKs (itch.io & Steam) consuming `build.amphora:amphora-plugin-api`
 - [`amphora-build/wrapper-bionic`](https://github.com/amphora-build/wrapper-bionic) — Standalone MIT clean-room Bionic Android Vulkan HAL Wrapper for non-Adreno GPUs (bundled in the Android runtime)
 - [`amphora-build/panvk-bionic`](https://github.com/amphora-build/panvk-bionic) — **Experimental** (Mali PanVK HAL research asset, not a current production dependency)
 - [`amphora-build/buildstream-sdk`](https://github.com/amphora-build/buildstream-sdk) — **No longer used** (BuildStream-era host SDK / toolchain junction; `amphora-engine` now pins NDK and `llvm-mingw` in `pins.json`)
@@ -212,7 +216,7 @@ sdk.sessions.launch(LaunchTarget.Play(game))
 
 ## License & Upstream Attributions
 
-Amphora (`:sdk`, `:ui`, `:app`, and `tools/`) is licensed under the **[Apache License 2.0](LICENSE)**.
+Amphora (`core/`, `:sdk`, `macos/`, `:plugin-api`, `:plugin-host`, `:ui`, `:app`, and `tools/`) is licensed under the **[Apache License 2.0](LICENSE)**.
 
 The downloadable runtime archive built by `amphora-engine` packages unmodified and patched open-source upstream components under their respective licenses:
 

@@ -3,7 +3,7 @@
 > 结论先行：
 > 1. **边界**：`:sdk` 保持零商店协议与零账号概念；`:plugin-api` 严格只追加无状态 `CLOUD_SYNC` 契约；`:plugin-host` 提供受控多根 `CloudSaveFileBroker`、覆盖前快照保护与生命周期编排；Steam Cloud 协议全部落在独立插件 `depotcore`（走 JavaSteam `1.8.0` Batch Cloud API 直连 Valve，零中转）。
 > 2. **覆盖面**：同时支持 **Auto-Cloud（`ufs.savefiles`）** 与 **`ISteamRemoteStorage`（`root=0`）**，覆盖 `ONLINE_DOCKHOST`、`OFFLINE_COLDCLIENT`、`DIRECT` 三种模式。已实测 Y700 上 `dockhost-x86_64.exe` 与 `valve-steam/logs/cloud_log.txt`，确认 `dockhost` 自身**不做**游戏云同步（仅对游戏执行 `init`），由插件统一接管不会产生双写冲突。
-> 3. **GBE SteamID**：`depotcore` 登录后已自动写入真账号 `steamId64`（与 PC 存档头和云存档路径一致）；无账号插件 `amphora-plugin-vapor` 当前写死 `76561197960287930`，需补充用户可配置 SteamID64 以便导入 PC 绑定 ID 的存档。
+> 3. **SteamID 归属**：`depotcore` 登录后已自动写入真账号 `steamId64`（与 PC 存档头和云存档路径一致）；无账号离线插件默认回退固定占位 ID（`76561197960287930`），需提供用户可配置 SteamID64 以便导入 PC 绑定 ID 的存档。
 
 ---
 
@@ -35,7 +35,7 @@
 |---|---|---|---|
 | **`depotcore`**（已登录） | `SteamPluginService.kt:318-325` 已自动传入**真实登录账号 `steamId64`**（及昵称） | 已与 PC 一致；不需要普通用户手动填写 | **默认自动跟随登录账号**。在 `SteamSetupActivity` 离线模式高级区提供可选「自定义离线 SteamID64」（默认空 = 跟随账号）；若填写了与登录账号不同的 ID，给出强提醒并对该游戏停用自动云同步以防串号。 |
 | **`depotcore`**（未登录） | 回退 `76561197960287930`（`Player`） | 若未登录但导入 PC 存档，ID 会对不上 | 同上，未登录时可填自定义 SteamID64。 |
-| **`amphora-plugin-vapor`**（无账号） | `VaporOfflineLaunch.kt:33` 走无参默认，写死 `76561197960287930`（`Player`） | 无法直接读取从 PC 导入的绑定 SteamID 的存档 | 在 `vapor` 设置页提供「离线 SteamID64 / 玩家昵称」（默认 `76561197960287930` / `Player`，校验合法 Individual SteamID64 范围 `76561197960265728..76561202255233023`）。 |
+| **无账号离线插件**（第三方） | 无参默认回退 `76561197960287930`（`Player`） | 无法直接读取从 PC 导入的绑定 SteamID 的存档 | 在插件设置页提供「离线 SteamID64 / 玩家昵称」（默认 `76561197960287930` / `Player`，校验合法 Individual SteamID64 范围 `76561197960265728..76561202255233023`）。 |
 
 > **边界守约**：SteamID 属于商店插件身份，不进入 Amphora `:sdk` 的 `SettingsCatalog`；修改自定义 SteamID 时只影响后续启动，不自动迁移或删除旧目录存档。
 
@@ -193,7 +193,7 @@ Y700 实测 Wine 前缀外 `userdata/<prefix>/` 固定使用用户名 `steamuser
 
 | 阶段 | 仓库与范围 | 验收门禁 |
 |---|---|---|
-| **阶段 0：GBE SteamID 整理** | `amphora-plugin-vapor` 新增离线 SteamID64 / 昵称设置项（含 17 位范围校验）；`depotcore` 核实登录态自动透传 + 离线高级自定义覆写与防串号守卫 | 两仓 JVM 单测 + Lint 全绿 |
+| **阶段 0：离线 SteamID 整理** | `depotcore` 核实登录态自动透传 + 离线高级自定义覆写与防串号守卫（其他离线插件按需补齐 17 位 SteamID64 / 昵称设置项） | JVM 单测 + Lint 全绿 |
 | **阶段 1：协议与宿主基座** | `amphora` `:plugin-api`（追加 `CLOUD_SYNC`、`syncSaves`、`ISyncProgress` + `check-plugin-api.sh --update`）、`:plugin-host`（`CloudSaveFileBroker` 8 虚拟根 + 防可执行文件覆盖 + `.amphora-cloud-conflict/` 快照 + 并发锁）、`:plugin-fixture` / `:plugin-tck` 补齐契约测试 | `check-sdk-api.sh` **哈希零变化**；`:sample` 零改动；`:plugin-host` 安全/路径/备份单测全绿；Y700 `plugin-tck.sh` 全绿 |
 | **阶段 2：`depotcore` 云引擎** | `:depotcore-core`（`ufs` 完整解析 + `SteamCloudPathMapper` + `CloudSyncPlanner` 三方状态机）；`:depotcore-steam`（JavaSteam `1.8.0` Batch Cloud RPC + AES/gzip + 多块上传 + `cloud-state.json`）；`:app` 实现 `onSyncSaves` + `HostApprovals` 鉴权 | 全分支 JVM 单测（无变更/下载/上传/删除 tombstone/首次冲突/双端冲突/多块上传/AES+gzip/离线 `pendingUpload`/取消中断）全绿 |
 | **阶段 3：`:app` 交互接入** | `Launcher` 启动前与退出后挂钩、同步进度与跳过、冲突二选一弹窗、`GameScreen` 云存档状态与手动同步/开关、计费网络保护 | 全量 Gradle CI 门禁绿灯；非 Steam 游戏与未支持插件零感知无回退 |
