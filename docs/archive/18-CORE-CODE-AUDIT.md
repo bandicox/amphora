@@ -1,5 +1,7 @@
 # 18 · Amphora & DepotCore 四模块核心代码深度审计报告
 
+> **已归档（2026-12-20）**：本文是 2026-12-09 的审计快照，不再维护。未闭环项已并入 [`../research/21-AUDIT-AND-PENDING-TRACKER.md`](../research/21-AUDIT-AND-PENDING-TRACKER.md)（如 `depotcore` N3）。
+
 审计日期：2026-12-09  
 审计基线：`amphora@db02252` · `proton-wine@c3440147ce2` · `depotcore@afab451`  
 交叉核验：Devin CLI（`Claude Opus 5.5 High`）逐文件源码复核  

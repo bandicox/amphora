@@ -154,10 +154,10 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ### 设备端冒烟与跑分套件
 
 ```bash
-# 快速冒烟（约 20 秒）：FEX 64/32、三架构 Vulkan 离屏、64 位 DX11、32 位 DX9
+# 快速冒烟（9 项，约 25–45 秒）：FEX 64/32、三架构 Vulkan 离屏、keyed mutex、ARM64EC 崩溃、64 位 DX11、32 位 DX9
 tools/device/smoke.sh
 
-# 完整 39 项矩阵：全后端 64/32 AIO（含 GL/DX7）、presentwait、音频、媒体解码、TLS/HTTPS、DNS、手柄/鼠标、CJK 字体、COW、maps、winver、fsync 压测与 P0 回归
+# 完整 45 项矩阵：全后端 64/32 AIO（含 GL/DX7）、presentwait、音频、媒体解码、TLS/HTTPS、DNS、手柄/鼠标、CJK 字体、COW、maps、winver、fsync 压测、P0 回归与 unwind/崩溃探针
 tools/device/smoke.sh full
 
 # 单后端图形微基准（8 秒）
@@ -181,7 +181,7 @@ val game = sdk.library.games.value?.firstOrNull() ?: return
 sdk.sessions.launch(LaunchTarget.Play(game))
 ```
 
-`./gradlew :ui:publishToMavenLocal :sdk:publishToMavenLocal` 发布 `build.amphora:amphora-sdk:0.2.0`（AAR + POM，依赖 `amphora-ui`）。[`sample/`](sample/) 是完整的最小宿主；嵌入约定（`:wine` 进程、`specialUse` 前台服务、合并权限）见 [`12-REWRITE-DESIGN.md` §2.2](docs/research/12-REWRITE-DESIGN.md)。
+`./gradlew :ui:publishToMavenLocal :sdk:publishToMavenLocal` 发布 `build.amphora:amphora-sdk:0.3.0`（AAR + POM，依赖 `amphora-ui`）。[`sample/`](sample/) 是完整的最小宿主；嵌入约定（`:wine` 进程、`specialUse` 前台服务、合并权限）见 [`12-REWRITE-DESIGN.md` §2.2](docs/research/12-REWRITE-DESIGN.md)。
 
 ---
 

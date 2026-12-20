@@ -154,10 +154,10 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ### On-Device Smoke & Benchmark Suite
 
 ```bash
-# Fast smoke (~20s): FEX 64/32, 3-arch Vulkan offscreen, 64-bit DX11, 32-bit DX9
+# Fast smoke (9 tests, ~25-45s): FEX 64/32, 3-arch Vulkan offscreen, keyed mutex, ARM64EC crash, 64-bit DX11, 32-bit DX9
 tools/device/smoke.sh
 
-# Full 39-test matrix: all AIO backends (vk, gl, dx7-dx12 x 64/32), presentwait, audio, media, TLS/HTTPS, DNS, gamepad/mouse, CJK fonts, COW, maps, winver, fsync stress, P0
+# Full 45-test matrix: all AIO backends (vk, gl, dx7-dx12 x 64/32), presentwait, audio, media, TLS/HTTPS, DNS, gamepad/mouse, CJK fonts, COW, maps, winver, fsync stress, P0, unwind and crash probes
 tools/device/smoke.sh full
 
 # Single graphics backend microbenchmark (8s)
@@ -181,7 +181,7 @@ val game = sdk.library.games.value?.firstOrNull() ?: return
 sdk.sessions.launch(LaunchTarget.Play(game))
 ```
 
-`./gradlew :ui:publishToMavenLocal :sdk:publishToMavenLocal` publishes `build.amphora:amphora-sdk:0.2.0` (AAR + POM, pulling `amphora-ui`). [`sample/`](sample/) is a complete minimal host; the integration contract (`:wine` process, `specialUse` foreground service, merged permissions) is in [`12-REWRITE-DESIGN.md` §2.2](docs/research/12-REWRITE-DESIGN.md).
+`./gradlew :ui:publishToMavenLocal :sdk:publishToMavenLocal` publishes `build.amphora:amphora-sdk:0.3.0` (AAR + POM, pulling `amphora-ui`). [`sample/`](sample/) is a complete minimal host; the integration contract (`:wine` process, `specialUse` foreground service, merged permissions) is in [`12-REWRITE-DESIGN.md` §2.2](docs/research/12-REWRITE-DESIGN.md).
 
 ---
 

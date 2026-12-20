@@ -38,24 +38,16 @@
 - **S0：`amphora-core` go/no-go 门禁（2026-12-18，PR #4 → `7434b3d`）**：
   - 锁定 UniFFI 0.33 + JNA 5.19.1；Y700 `m3.37` A/B 实测 Rust 校验解压 **4,363–4,434 ms** vs Kotlin `TarXz` 10,933–11,319 ms（**~2.5×**，1,803 文件逐项一致）；`:app` Release APK 增量 **+885 KB**（< 1.5 MB 门禁），16 KB 页对齐含 RELRO 全绿；同步根治 `crash32` `run.sh log 120` 截断假失败（`a45e2b5` 新增 `run.sh log all`），`device-smoke` **44/44 PASS（301 s）** 合入 `main`。
 
-## 设备验收与关键待决项
+## 设备验收与已知问题
 
-- **主力设备 Y700 `HA262AAH`（Adreno 830 / Android 16）**：当前运行纯净 CI `2026.12-m3.38`，最新 `tools/device/smoke.sh` **9/9 PASS（27 s）**；已完成 `.apkg` 应用内安装、9/9 封面缓存、259 MiB 息屏 FGS 下载（179.5 s）、20× `am force-stop` 530 文件逐字节一致性、3.3 s `.7z` 冷态运行期部署与 6.0 s Vulkan 3D 120 Hz / 8.33 ms 端到端验收。
+- **主力设备 Y700 `HA262AAH`（Adreno 830 / Android 16）**：运行纯净 CI `2026.12-m3.38`，最新 `tools/device/smoke.sh` **9/9 PASS（27 s）**；E1 端到端验收数字见上方 `bdb3203` 条目。
 - **双端与云端 CI 基线**：Rust `amphora-core`（含 `wasmi` + `sevenz-rust2` 0 C 依赖）、Swift 6 `macos/smoke.sh` **20/20 PASS**、Android 全量门禁 + `:sdk` / `:plugin-api` 零漂移 + 16 KB 对齐、云端 `device-smoke` **44/44** 均已验证；历史多厂商 FTL 矩阵（Galaxy S25 Ultra / S24 / S24 Exynos / S23 / Tab S8 Ultra / Pixel 9 / Pixel 11 / 小米 14 / razr+）见归档。
-- **待决与已知未闭环项（精简）**：
-  1. **Wasm 插件能力补齐与传输提速**：`PromptAuth`（表单/二维码）宿主 UI、通用来源重映射（`rebind`）、账号态在线流与 `CLOUD_SYNC` 待下一主线拍板；另实测 179.5 s / 259 MiB（`1.46 MiB/s`）瓶颈在慢 CDN 选源与 6 并发，已在 [`21`](research/21-AUDIT-AND-PENDING-TRACKER.md) 排入 `TransferSession` EWMA 自适应选源 + `10–12` 并发（不放开明文 HTTP，暂不做宿主 TLS 分片）。
-  2. **已源码核实的跨端 Wine ARM64EC 缺陷**：`KiUserExceptionDispatcher` `0x1a0` 偏移错位（`aurora-steam-native#25`，`wine-arm64ec` 与 macOS `wine-12.0-rc2` 均命中）与 `TerminateThread` 杀持 `fd_cache_mutex` 线程退出死锁（`#30`），已归入 [`21`](research/21-AUDIT-AND-PENDING-TRACKER.md) §三 A。
-  3. **平台层遗留缺陷队列**：`B3.2`（前缀恢复与 `resolveExeRewrite`）、`B3.3`（`SIGSTOP` 先 `SIGCONT` 与诊断脱敏）、`B3.4`（`CloudSaveFileBroker` / `SandboxPath` / JDK 21 workflow）、`B4.1`（`depotcore` 跨任务死锁）与 `B2.4–B2.5`（macOS 2 项 Wine 补丁），详见 [`21`](research/21-AUDIT-AND-PENDING-TRACKER.md)。
-  4. **Android 底层性能深水区**：`FossilizeReplayer` 精准失效、`FexCacheManager` 去全树扫描、`fsync_wtab` 热路径剖析与 3A 内存归因（见 [`23`](research/23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md)）。
-  5. **本地外设待补测**：实体蓝牙/USB 手柄与真实触摸软键盘拼音输入。
-
-## 下一步候选主线（待用户拍板）
-
-按 [`24`](research/24-ENGINEERING-CONTROL-AND-EXECUTION-PLAN.md) 一次只推进 1 条主线，当前 3 条候选路线待定：
-
-1. **Wasm 认证 UI + `itch.apkg`**：在 `:app` / `:plugin-host` 补齐通用 `PromptAuth`（表单 + 二维码）交互并打包签名 `itch.apkg`，完成双端认证与下载实机闭环；
-2. **极简 macOS 原生 SwiftUI App**：基于已双端验收的 `amphora-core` + `AmphoraKit`（20/20 Swift 6 smoke），构建最小可用原生桌面端；
-3. **Android 底层运行时性能与稳定性**：按 [`23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md`](research/23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md) 推进快赢修复、同步热路径剖析、重型 3A 内存治理与平台层缺陷清零。
+- **已知问题**（处理方案与排期都在 [`21`](research/21-AUDIT-AND-PENDING-TRACKER.md)）：
+  1. Wasm 插件下载实测 179.5 s / 259 MiB（`1.46 MiB/s`），瓶颈在慢 CDN 选源与 6 并发（§一）；
+  2. 双端 Wine ARM64EC 缺陷：`KiUserExceptionDispatcher` `0x1a0` 偏移错位（`#25`）与 `TerminateThread` 杀持 `fd_cache_mutex` 线程导致退出死锁（`#30`）（§三 A）；
+  3. 平台层缺陷 `B2.4–B2.5`、`B3.2–B3.4`、`B4.1–B4.2`（§二）；
+  4. 实体蓝牙/USB 手柄与真实触摸软键盘拼音输入未在本机补测（§三 D）。
+- **下一主线**：三条候选待用户拍板，见 [`21`](research/21-AUDIT-AND-PENDING-TRACKER.md) §〇。
 
 ## 历史归档
 

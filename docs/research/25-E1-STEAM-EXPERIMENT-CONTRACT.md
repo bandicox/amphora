@@ -1,8 +1,8 @@
 # 25 · Stage E1（Steam 七条判据硬实验）冻结契约与止损预算
 
 - 生效日期：2026-12-20（Stage P `1732390` 三条 CI 全绿 + Fable 5.2 独立复盘与 Y700 真机探针完成之后）
-- 当前状态（2026-12-20）：**无账号 Wasm 商店实验轨道（Account-Free E1）已全部验证完成并落地生产宿主（`714d3be` / `a5a12ee` / `bdb3203`）**；**账号态在线流（长连接扫码/重登/心跳/断网恢复、宿主 Wasm 认证 UI、`depotcore` 交替吞吐 A/B 与账号录制回放）延后至下一主线拍板**（见 [`24`](24-ENGINEERING-CONTROL-AND-EXECUTION-PLAN.md)）。
-- 依据文档：[`2026-12-19-fable-deep-architecture-review.md`](../conversations/2026-12-19-fable-deep-architecture-review.md)（§3.10、§5.4、P1–P5）、[`2026-12-20-fable-stage-p-and-e1-review.md`](../conversations/2026-12-20-fable-stage-p-and-e1-review.md)
+- 当前状态（2026-12-20）：**无账号 Wasm 商店实验轨道（Account-Free E1）已完成并落地生产宿主（`714d3be` / `a5a12ee` / `bdb3203`）**；账号态在线流（长连接扫码/重登/心跳/断网恢复、宿主 Wasm 认证 UI、`depotcore` 交替吞吐 A/B 与账号录制回放）延后，是否启动见 [`21`](21-AUDIT-AND-PENDING-TRACKER.md) §〇。各判据当前状态见 §七。
+- 依据：本地对话归档（`docs/conversations/`，不入库）`2026-12-19-fable-deep-architecture-review.md`（§3.10、§5.4、P1–P5）与 `2026-12-20-fable-stage-p-and-e1-review.md`。
 - 目标：用硬实测回答「复杂商店下载与启动准备是否应进入 `wasmi` 零导入沙箱插件体系」，并决定长期架构归宿。
 
 ---
@@ -13,7 +13,6 @@
 - **中途检查点**：
   1. **第 1 步结束**：core 非阻塞事件投递驱动器 + 通用 WebSocket / Timer + macOS 跑通 Steam 会话（扫码登录、令牌入槽、重登、10 分钟心跳、断网恢复）。若被迫引入同步宿主导入（推翻 P2）或超出冻结清单 > 2 种，立即按不通过止损。
   2. **第 3 步结束**：macOS 端完整下载测试游戏，并与 Y700 `depotcore` 目录树逐文件 SHA-256 比对一致；同步评估手写逻辑代码量走势是否触发判据 #6 上限。
-- **当前进度**：2026-12-20，**无账号 Wasm 商店实验轨道已完成并实机闭环**（`714d3be` + `a5a12ee` + `bdb3203`）：已验证 `:sdk` / `:plugin-api` / `:sample` 零漂移、协议分支 `44 <= 44`、核心 0 C 依赖、APK 0 `.wasm`、Y700 20× `am force-stop` 530 文件逐字节一致性与 259 MiB 息屏 FGS 安装 + 120 FPS Vulkan 实机启动。账号态在线流与 Wasm 认证 UI（`PromptAuth`）已延后至下一主线决策。
 
 ---
 
@@ -84,34 +83,25 @@
 
 ---
 
-## 七、实测记录（随步骤递增）
+## 七、判据状态与实测记录
 
-### 第 0 步（2026-12-20，会话 1 / 12）
-- **Y700 `HA262AAH`（Android 16 / f2fs）**：
-  - T-1 5,000 × 4 KiB 小文件（100 目录，8 worker）：**`1,283–1,370 ms`（`3,651–3,898 files/s`）**（修复前基线 `347 files/s`，提升 **10.5–11.2×**）。
-  - T-2 OkHttp 5.3.2 + 256 KiB JNA 合并（32 × 1 MiB，8 KiB TCP 分片，8 worker）：**`164.3 ms`（`194.8 MiB/s`）**，`jna_writes = 128`（修复前 4,096，下降 **32×**）。
-  - ARM64 `wasmi 2.0.6` + Keystore AES-256-GCM + `WasmPluginDebugActivity` `selftest`：全部 PASS；`smoke.sh` **9/9 PASS（27 s）**。
-- **M4 Pro（macOS）**：
-  - T-1 2,000 小文件（debug，8 worker）：**`143 ms`（`13,986 files/s`）**（修复前 `81 files/s`，提升 ~172×）。
-  - `amphora-core` **45/45** + `amphora-plugin-itch` **3/3** + `amphora-plugin-proto` **2/2** + `macos/smoke.sh` **20/20** PASS；`amphora_plugin_itch.wasm`（`-O3`）`374,180 B`；`libamphora_core.so`（arm64-v8a stripped）`3,494,160 B`；判据 #3 零 Steam 泄漏；Release APK 0 `.wasm` & 0 `WasmPluginDebugActivity`。
-- **待补项（随账号态轨道延后）**：用户决定是否启动账号态在线流后，再采集 Y700 `depotcore` 3 轮同游戏吞吐 A/B（判据 #1）与账号录制无网回放（判据 #7）。
+### 判据状态（2026-12-20）
 
-### 无账号 Wasm 商店实验闭环（2026-12-20，`a5a12ee` + `bdb3203`）
+| # | 状态 | 依据 |
+|---|---|---|
+| 1 吞吐 ≥ `depotcore` 90% | 未测（随账号态轨道延后） | 前置项：`TransferSession` EWMA 选源 + 10–12 并发（[`21`](21-AUDIT-AND-PENDING-TRACKER.md) §一） |
+| 2 逐文件一致 + 20 次强杀收敛 | 无账号轨道 Y700 通过 | `a5a12ee`：20× `am force-stop` 续传全部收敛，530 文件逐字节一致；macOS `kill -9` 与 `depotcore` 目录树对照、累计下载字节比未报告 |
+| 3 宿主与 core 零 Steam 名 | 通过 | 第 0 步与 `bdb3203` 两次扫描均 0 命中 |
+| 4 事件/效果种类 ≤ 44 | 通过（压线 44） | `bdb3203` 追加 `PrepareLaunch` 后 21 + 23 = 44，由 `amphora-plugin-proto` 单测锁死 |
+| 5 体积与 CPU | 部分 | 无账号插件 `.apkg` 214 KB（< 2 MiB）；登录解释器 CPU 与真实 Steam 清单处理未测（Stage P 合成 2.61 MiB / 50k 块清单在 Y700 `-O3` 为 0.26 s / 16.9 MiB RAM） |
+| 6 会话 + 清单逻辑 ≤ 3,500 行 | 未测（`steam` 插件未开写） | — |
+| 7 无网确定性回放 | 未测（需账号录制） | — |
 
-- **架构与门禁硬指标（全部通过）**：
-  - **接口零漂移与 APK 洁净度**：`:sdk` / `:plugin-api` / `:sample` 公开面零漂移；Debug/Release APK 含 **0 个 `.wasm`**；`amphora-core` 保持 **0 C 构建依赖**（含新增纯 Rust `sevenz-rust2` 0.28.0 `.7z` 抽提）；
-  - **判据 #3（零私有商店/协议泄漏）**：宿主与 `amphora-core` / `amphora-plugin-proto` 零私有插件名、非官方运行期名或第三方镜像域名；
-  - **判据 #4（协议分支预算 ≤ 44）**：追加 `PrepareLaunchEvent` + `PrepareLaunchResultEffect`（`CAP_LAUNCH_PREPARE = 32`）后合计 **21 + 23 = 44**，`amphora-plugin-proto` 单测强制锁死上限 `≤ 44`；
-  - **判据 #5（体积）**：无账号私有 E1 Wasm 商店插件 `.apkg` 整包 **`214 KB`**（远低于 2 MiB 门禁）；
-  - **代码评审**：Gemini Carbon 独立冷审 **6 High / 5 Medium / 2 Low** 全部裁决并修复闭环；macOS `amphora-cli` 新增 `install-bundle` / `prepare-launch`，`./macos/smoke.sh` **20/20 Swift 6 PASS**。
-- **判据 #2 实测（`a5a12ee` — 并发传输与强杀收敛）**：
-  - 接入 `RunTransferJob` + 双宿主 `PluginWorkRunner`、禁止头黑名单、大小写不敏感已提交路径收敛、稀疏/零分片处理与每 4 MiB / 2 s checkpoint 刷盘；
-  - Y700 `HA262AAH` 实机下载中途执行 **20× `am force-stop`** 强杀重启续传循环，全部收敛且 **530 个文件逐字节一致性（byte-for-byte parity）通过**；`tools/device/smoke.sh` **9/9 PASS（28 s）**。
-- **Android 生产化与 Y700 端到端实测（`bdb3203`）**：
-  - `:plugin-host` 落地 **AIDL + Wasm 双传输** 与 `WasmDownloadService`（`dataSync` 前台服务，保障 Android 16 息屏下载存活）；`:app` 商店 Tab 落地 `.apkg` 选择器与 Ed25519 公钥 / 网络域名 / 密钥读取确认弹窗；`fetch_allowed_url` 统一走 `allowed_domains` 校验；
-  - **Y700 `HA262AAH` 全链路实测（私有 E1 无账号 Wasm 商店插件）**：应用内安装 **214 KB `.apkg`** → 封面 **9/9** 缓存命中 → 经 FGS **跨息屏 179.5 s 完整安装 259 MiB 真实游戏** → 首次启动 **3.3 s** 完成冷态 `.7z` 离线启动运行期归档部署（`PrepareLaunch` + PE/AnyCPU `.NET` 探测 + 受保护 env 过滤）→ **6.0 s** 进入 Vulkan 3D 画面，稳跑 **120 Hz / 8.33 ms** 帧步调；`tools/device/smoke.sh` **9/9 PASS（27 s）**。
-- **下载吞吐诊断与后续收敛（2026-12-20）**：
-  - 针对上述 259 MiB 耗时 179.5 s（均速 `1.46 MiB/s`）做真机逐节点探测，确认瓶颈不在本地写盘或 Wasm 解释器，而在 **单区域慢 CDN 选源（实测 `0.55–0.76 MiB/s`）+ 无运行时按速降权 + 默认 `WASM_INSTALL_WORKERS = 6` 偏低**；同步验证放开明文 HTTP 收益很小（不放开），亦暂不在宿主引入 TLS `ClientHello` Socket 分片。
-  - 已将 ~50 行 `TransferSession` **EWMA 吞吐自适应选源**与 `WASM_INSTALL_WORKERS` 提至 `10–12` 记入 [`21`](21-AUDIT-AND-PENDING-TRACKER.md)，作为启动正式判据 #1（与 `depotcore` 交替吞吐 A/B）前的直接前置项。
-- **明确延后项（归入下一主线三选一决策）**：
-  - 账号态在线 Steam 协议流（WebSocket 扫码登录、10 分钟心跳、断网恢复、判据 #7 账号录制回放）、宿主通用 Wasm 认证 UI（`PromptAuth` 表单/二维码）、以及与 `depotcore` 同游戏 3 轮交替吞吐对比（判据 #1）暂不继续投入，待用户拍板下一主线后再决定是否启动。
+各步骤的完整数字与验收命令见 [`TRACKING.md`](../TRACKING.md) 对应提交条目（`714d3be` / `a5a12ee` / `bdb3203`）；下面只留 TRACKING 没有的数据。
+
+### 第 0 步补充（2026-12-20，会话 1 / 12）
+- **M4 Pro（macOS）**：T-1 2,000 小文件（debug，8 worker）**`143 ms`（`13,986 files/s`）**（修复前 `81 files/s`，~172×）；`amphora-core` **45/45** + `amphora-plugin-itch` **3/3** + `amphora-plugin-proto` **2/2** + `macos/smoke.sh` **20/20** PASS；`amphora_plugin_itch.wasm`（`-O3`）`374,180 B`。
+- **Y700**：ARM64 `wasmi 2.0.6` + Keystore AES-256-GCM + `WasmPluginDebugActivity` `selftest` 全部 PASS；Release APK 0 `.wasm`、0 `WasmPluginDebugActivity`。
+
+### 下载吞吐诊断（2026-12-20）
+- 259 MiB 耗时 179.5 s（均速 `1.46 MiB/s`）经真机逐节点探测，瓶颈不在本地写盘或 Wasm 解释器，而在**单区域慢 CDN 选源（实测 `0.55–0.76 MiB/s`）+ 无运行时按速降权 + 默认 `WASM_INSTALL_WORKERS = 6` 偏低**；放开明文 HTTP 收益很小（不放开），暂不在宿主做 TLS `ClientHello` Socket 分片。

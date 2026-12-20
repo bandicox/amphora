@@ -1,16 +1,18 @@
 # Amphora 文档总览与稳定心智模型
 
-> 本页是 `docs/` 的稳定入口，**不手写易过期的版本号、提交 SHA 或实时计数**；当前基线与实测证据见 [`TRACKING.md`](TRACKING.md)，唯一可执行待办池见 [`research/21-AUDIT-AND-PENDING-TRACKER.md`](research/21-AUDIT-AND-PENDING-TRACKER.md)，即时多仓状态用 `python3 tools/amphora.py status` 机械拉取。
+> 本页是 `docs/` 的稳定入口，**不手写易过期的版本号、提交 SHA 或实时计数**。当前基线与实测证据见 [`TRACKING.md`](TRACKING.md)，唯一可执行待办池见 [`research/21-AUDIT-AND-PENDING-TRACKER.md`](research/21-AUDIT-AND-PENDING-TRACKER.md)，即时多仓状态用 `python3 tools/amphora.py status` 机械拉取。
 
 ---
 
 ## 一、推荐阅读顺序
 
 1. [`../AGENTS.md`](../AGENTS.md)：仓库边界、硬门禁命令与跨仓红线；
-2. **本页**：三张稳定心智图、D1–D21 决策速查与文档生命周期表；
+2. **本页**：三张稳定心智图、D1–D21 速查、文档分工与清单；
 3. [`TRACKING.md`](TRACKING.md)：当前活跃基线、近期里程碑与真机验收状态；
-4. [`research/12-REWRITE-DESIGN.md`](research/12-REWRITE-DESIGN.md)：已拍板架构决策（D1–D21）与底层设计理由；
-5. [`research/21-AUDIT-AND-PENDING-TRACKER.md`](research/21-AUDIT-AND-PENDING-TRACKER.md)：当前全部未闭环切片、代码缺陷与技术债。
+4. [`research/12-REWRITE-DESIGN.md`](research/12-REWRITE-DESIGN.md)：已拍板架构决策（D1–D21）与设计理由；
+5. [`research/21-AUDIT-AND-PENDING-TRACKER.md`](research/21-AUDIT-AND-PENDING-TRACKER.md)：下一主线候选、未闭环切片、代码缺陷与技术债。
+
+改哪块再读哪块的专题文档（§五）。
 
 ---
 
@@ -63,30 +65,53 @@
 
 ---
 
-## 四、`docs/research/` 文档生命周期表
+## 四、文档分工：每类事实只写一处
 
-| 生命周期 | 文档 | 定位与职责 |
+同一件事写在多处，迟早互相矛盾。新增内容先按下表找唯一归属，其他地方只放一句话加链接。
+
+| 内容 | 唯一归属 | 不要写进 |
 |---|---|---|
-| `ACTIVE` | [`12-REWRITE-DESIGN.md`](research/12-REWRITE-DESIGN.md) | 已拍板架构决策（D1–D21）与底层机制理由 |
-| `ACTIVE` | [`13-SETTINGS-CATALOG.md`](research/13-SETTINGS-CATALOG.md) | 全部用户可见设置项、默认值、理由与 D15 覆盖契约 |
-| `ACTIVE` | [`17-PLUGIN-ARCHITECTURE.md`](research/17-PLUGIN-ARCHITECTURE.md) | 插件体系契约：AIDL v1.0、`.apkg` Wasm 沙箱终局方向、缺口与来源重映射 |
-| `ACTIVE` | [`21-AUDIT-AND-PENDING-TRACKER.md`](research/21-AUDIT-AND-PENDING-TRACKER.md) | **唯一可执行待办池**：`amphora-core` 切片、代码缺陷队列与中期技术债 |
-| `ACTIVE` | [`24-ENGINEERING-CONTROL-AND-EXECUTION-PLAN.md`](research/24-ENGINEERING-CONTROL-AND-EXECUTION-PLAN.md) | Vibe Coding 工程治理、多模型评审节奏与分阶段路线 |
-| `ACTIVE` | [`25-E1-STEAM-EXPERIMENT-CONTRACT.md`](research/25-E1-STEAM-EXPERIMENT-CONTRACT.md) | Stage E1 冻结契约、七条硬判据与实测记录 |
-| `ACTIVE` | [`UI-DESIGN-SYSTEM.md`](UI-DESIGN-SYSTEM.md) | `:ui` 组件、Token、动效、顶栏预算与输入法焦点契约 |
-| `PLAYBOOK` | [`22-MACOS-AMFI-SIP-DEV-GUIDE.md`](research/22-MACOS-AMFI-SIP-DEV-GUIDE.md) | macOS Apple Silicon 开发期 SIP / AMFI / 4K 页实操手册 |
-| `DESIGN OPTION` | [`26-GOOGLE-PLAY-DISTRIBUTION-FEASIBILITY.md`](research/26-GOOGLE-PLAY-DISTRIBUTION-FEASIBILITY.md) | Google Play `play` flavor 合规架构、15% 纯赞助与 Carbon 红队审校备档（当前未启用） |
-| `REFERENCE` | [`14-MALI-GPU-EVALUATION.md`](research/14-MALI-GPU-EVALUATION.md) | Mali / PanVK / Vulkan Wrapper 实测记录与翻译器投入边界 |
-| `REFERENCE` | [`15-STEAM-INTEGRATION-RESEARCH.md`](research/15-STEAM-INTEGRATION-RESEARCH.md) | 外部游戏库与 Steam 集成协议调研参考 |
-| `REFERENCE` | [`16-SDK-PUBLIC-API-AUDIT.md`](research/16-SDK-PUBLIC-API-AUDIT.md) | `:sdk` 公开 API 审计基线（门禁 G1 闭环快照） |
-| `REFERENCE` | [`18-CORE-CODE-AUDIT.md`](research/18-CORE-CODE-AUDIT.md) | 早期四模块代码深度审计快照 |
-| `REFERENCE` | [`19-CLOUD-SYNC-DESIGN.md`](research/19-CLOUD-SYNC-DESIGN.md) | 无状态云存档同步与冲突安全设计 |
-| `REFERENCE` | [`20-IDROID-COMPARISON-AND-BACKLOG.md`](research/20-IDROID-COMPARISON-AND-BACKLOG.md) | 竞品对比与底层增强项清单 |
-| `AUDIT / HYPOTHESIS` | [`23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md`](research/23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md) | Android 底层运行时瓶颈重审、Target 边界与限时实验设计 |
+| 已拍板的决策与理由、实证过的取舍和反模式 | [`research/12`](research/12-REWRITE-DESIGN.md) | TRACKING、21 |
+| 实测数字、验收证据、当前基线、已知问题清单 | [`TRACKING.md`](TRACKING.md)（M0–m3.35 在 [`archive/`](archive/TRACKING-M0-M3.35.md)） | 12、21、24 |
+| 没做完的事：下一主线候选、切片、缺陷、技术债、延后项 | [`research/21`](research/21-AUDIT-AND-PENDING-TRACKER.md)（完成后压成一行） | TRACKING、24 |
+| 怎么工作：评审节奏、门禁分层、并发红线 | [`research/24`](research/24-ENGINEERING-CONTROL-AND-EXECUTION-PLAN.md) | 21 |
+| 契约与规格：设置、插件协议、远端内容、UI 组件 | 13 / 17 / `DYNAMIC-CONTENT.md` / `UI-DESIGN-SYSTEM.md` | — |
+| 一次性调研、审计、实验报告 | 带日期与核查基线的编号文档；闭环后移入 `archive/` | — |
+
+新开编号文档从 27 接着编；编号是跨仓与代码注释里的引用身份（如 `doc 17 §3.2`），不重排。
 
 ---
 
-## 五、关联仓库分工
+## 五、文档清单与生命周期
+
+| 生命周期 | 文档 | 定位 |
+|---|---|---|
+| `ACTIVE` | [`TRACKING.md`](TRACKING.md) | 当前基线、近期里程碑与可复现证据 |
+| `ACTIVE` | [`research/12-REWRITE-DESIGN.md`](research/12-REWRITE-DESIGN.md) | 已拍板架构决策（D1–D21）与设计理由 |
+| `ACTIVE` | [`research/13-SETTINGS-CATALOG.md`](research/13-SETTINGS-CATALOG.md) | 全部用户可见设置项、默认值、理由与 D15 覆盖契约 |
+| `ACTIVE` | [`research/17-PLUGIN-ARCHITECTURE.md`](research/17-PLUGIN-ARCHITECTURE.md) | 插件体系契约：AIDL v1.0、`.apkg` Wasm 沙箱终局方向、缺口与来源重映射 |
+| `ACTIVE` | [`research/21-AUDIT-AND-PENDING-TRACKER.md`](research/21-AUDIT-AND-PENDING-TRACKER.md) | **唯一可执行待办池** |
+| `ACTIVE` | [`research/24-ENGINEERING-CONTROL-AND-EXECUTION-PLAN.md`](research/24-ENGINEERING-CONTROL-AND-EXECUTION-PLAN.md) | 工程治理规则（单人 + 多 Agent） |
+| `ACTIVE` | [`research/25-E1-STEAM-EXPERIMENT-CONTRACT.md`](research/25-E1-STEAM-EXPERIMENT-CONTRACT.md) | Stage E1 冻结契约、七条判据与判据状态（账号态轨道待启动） |
+| `ACTIVE` | [`UI-DESIGN-SYSTEM.md`](UI-DESIGN-SYSTEM.md) | `:ui` 组件、Token、动效、顶栏预算与输入法焦点契约 |
+| `ACTIVE` | [`DYNAMIC-CONTENT.md`](DYNAMIC-CONTENT.md) | 三个签名频道（Runtime / Fixes / Shader）的路径、签名域、落盘与发布流程 |
+| `ACTIVE` | [`COMPATIBILITY.md`](COMPATIBILITY.md) | 按引擎归档的真游戏兼容矩阵（数据来自 TRACKING） |
+| `PLAYBOOK` | [`research/22-MACOS-AMFI-SIP-DEV-GUIDE.md`](research/22-MACOS-AMFI-SIP-DEV-GUIDE.md) | macOS Apple Silicon 开发期 SIP / AMFI / 4K 页实操手册 |
+| `PLAN / HYPOTHESIS` | [`research/23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md`](research/23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md) | Android 底层瓶颈重审与限时实验设计（候选主线 3 的依据） |
+| `DESIGN OPTION` | [`research/26-GOOGLE-PLAY-DISTRIBUTION-FEASIBILITY.md`](research/26-GOOGLE-PLAY-DISTRIBUTION-FEASIBILITY.md) | Google Play `play` flavor 合规蓝图（当前未启用） |
+| `REFERENCE` | [`research/14-MALI-GPU-EVALUATION.md`](research/14-MALI-GPU-EVALUATION.md) | Mali / PanVK / Vulkan Wrapper 实测与三级自动路由来由 |
+| `REFERENCE` | [`research/15-STEAM-INTEGRATION-RESEARCH.md`](research/15-STEAM-INTEGRATION-RESEARCH.md) | Steam 协议与运行期依赖调研（`:steam` 模块设想已被独立插件取代） |
+| `REFERENCE` | [`research/19-CLOUD-SYNC-DESIGN.md`](research/19-CLOUD-SYNC-DESIGN.md) | 云存档同步不变式与冲突安全设计（`depotcore` 实现依据） |
+| `REFERENCE` | [`research/20-IDROID-COMPARISON-AND-BACKLOG.md`](research/20-IDROID-COMPARISON-AND-BACKLOG.md) | iDroid 对照与 12 项 backlog 的来由（剩余项已并入 21） |
+| `ARCHIVE` | [`archive/TRACKING-M0-M3.35.md`](archive/TRACKING-M0-M3.35.md) | M0–m3.35 里程碑与实测记录 |
+| `ARCHIVE` | [`archive/16-SDK-PUBLIC-API-AUDIT.md`](archive/16-SDK-PUBLIC-API-AUDIT.md) | `:sdk` 0.2.0 公开 API 审计（门禁 G1 已关） |
+| `ARCHIVE` | [`archive/18-CORE-CODE-AUDIT.md`](archive/18-CORE-CODE-AUDIT.md) | 2026-12-09 四模块代码审计（剩余项已并入 21） |
+
+`assets/` 放品牌与博客图片；`conversations/` 是本地 AI 对话归档（`.gitignore`，不入库，文档里只按文件名引用）。
+
+---
+
+## 六、关联仓库分工
 
 | 仓库（本地目录） | 职责边界 |
 |---|---|

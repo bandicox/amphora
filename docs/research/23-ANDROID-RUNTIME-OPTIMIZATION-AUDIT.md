@@ -126,6 +126,8 @@ Amphora 在非 root Android 上已具备第一梯队技术底座（纯 Bionic + 
 
 严格遵循「一次只打穿 1 个主题」纪律，与 `amphora-core` 主线衔接推进：
 
+> 2026-12-20 进度：第 1 步已完成（PR #4 于 `7434b3d` 合入；P0-1 的 128 帧窗口与长帧丢弃已改走共享 `tools/device/frame_pacing.py`，ABBA 框架仍待做）。其余各步的排期以 [`21`](21-AUDIT-AND-PENDING-TRACKER.md) §〇 候选主线 3 为准。
+
 1. **前置收口（当下）**：合入 `core-s0`（PR #4）防分支腐烂，同步推进 `amphora-core` S1 核心骨架；同时立刻启动 **P0-1（`profile.sh` 连续长帧 + ABBA 基准）** 作为后续全部性能工作的唯一标尺。
 2. **第一波快赢 + 同步核心（第 2–4 周）**：落地 **P0-3（`FossilizeReplayer` 精准失效 + `FexCacheManager` 降 IO）**、关闭 `win32u/vulkan.c` 递归隐患，集中攻坚 **P0-2（`fsync_wtab` 热路径剖析与分层摘要优化 + 戴森球 futex 死锁）**。
 3. **第二波重型 3A 生死线（第 4–7 周）**：落地 **P0-4（Turnip/DXVK/vkd3d/FEX 统一内存归因与压力控制 + WSI 端到端排队延迟量化）**，配合 10–20 款真实商业游戏压测（同步扩充签名 `.foz` 池与 `fixes/`）。

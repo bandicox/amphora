@@ -1,5 +1,7 @@
 # 16 · M4 `:sdk` 公开 API 审计（门禁 G1）
 
+> **已归档（2026-12-20）**：门禁 G1 已于 2026-12-05 关闭，本文是当时 `0.2.0` 的审计快照，不再维护。`:sdk` 现为 `0.3.0`，公开面以 `tools/check-sdk-api.sh` 快照为准。
+
 日期：2026-12-05
 范围：`build.amphora:amphora-sdk`（`sdk/src/main/kotlin/build/amphora/sdk/`，`-Xexplicit-api=strict`；审计基线 `0.1.3-SNAPSHOT`，P5 落地后冻结为 `0.2.0`）。对应 15 §7.1 门禁 G1 中"`AmphoraSdk` 公开 API 审计完成，`LaunchPresentation` 形态定型"两项。本文只审计、不改代码；结论中的改动项待拍板后另行提交。
 

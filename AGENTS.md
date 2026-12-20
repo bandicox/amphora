@@ -8,6 +8,7 @@ Amphora: an engine for running Windows games, designed as an embeddable SDK. Lon
 2. `docs/research/12-REWRITE-DESIGN.md`: settled architectural decisions D1–D21. Ask the user before proposing or implementing any change that conflicts with them.
 3. `docs/research/13-SETTINGS-CATALOG.md`: settings catalog and precedence layers.
 4. `docs/UI-DESIGN-SYSTEM.md`: `:ui` component catalog, tokens, motion rules, header budget, and IME focus contract (read before changing any UI).
+5. `docs/README.md`: doc map, which document owns which kind of fact, and lifecycle of every doc; open work lives only in `docs/research/21-AUDIT-AND-PENDING-TRACKER.md`.
 
 ## Related Repositories (local directories under `~/co/github/`)
 
@@ -54,7 +55,7 @@ After editing Kotlin, run `spotlessCheck` and relevant `testDebugUnitTest`. Matc
 - Keep the user-facing experience free of manual GPU driver pickers (D4, 13 §4); engine-level automatic routing (Adreno Turnip vs. non-Adreno Vulkan Wrapper / experimental backend mounts per D4's 2026-12-07 revision) lives inside `:sdk`.
 - Pin upstream component *versions* (Wine/FEX/DXVK/vkd3d-proton/Turnip) to the Valve Proton tag (version deviations need a device-reproduced issue in `TRACKING.md`, 12 §5.3); our own `proton-wine` / `wineandroid.drv` patches, `fixes/`, and `:sdk` evolve freely—fix gaps at the right layer instead of working around Wine in Kotlin just to skip a rebuild.
 - Commit messages: `<scope>: <lowercase summary>`, e.g. `sdk`, `app`, `ui`, `docs`, `recipe 2026.11-m2`, `M2`.
-- Keep docs concise and lead with conclusions (Chinese for internal design/tracking docs); `TRACKING.md` records only status and reproducible evidence, while decisions and rationale belong in `12-REWRITE-DESIGN.md`.
+- Keep docs concise and lead with conclusions (Chinese for internal design/tracking docs); `TRACKING.md` records only status and reproducible evidence, decisions and rationale belong in `12-REWRITE-DESIGN.md`, and open work belongs in `21-AUDIT-AND-PENDING-TRACKER.md` (collapse finished items to one line); write each fact once and link to it elsewhere (`docs/README.md` §四). Closed audits and reports move to `docs/archive/`.
 - When syncing plans or conclusions with the user, explain the story and core mechanism (why it broke, which behavior or parameter is stuck; 1–2 key parameters are fine) instead of file/line lists, large code dumps or fixed templates; lay out both "worth fixing now" and "why not yet". Trim audit/sub-agent findings by project stage and the real threat model before presenting them.
 - `docs/conversations/` holds local AI chat archives (`.gitignore`d, never committed).
 

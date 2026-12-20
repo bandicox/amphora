@@ -1,6 +1,6 @@
 # 13 · 设置目录（图形与兼容）
 
-> 状态：已按 `SettingsCatalog.kt` 落地并随里程碑同步（2026-12-11）。落实 [`12`](12-REWRITE-DESIGN.md) 的 D6：App 里要有详细的图形与兼容设置，每项有分组、说明、默认值和理由；默认配置保证开箱体验。
+> 状态：已落地，代码里的数据是 `core/amphora-core/src/settings/catalog.rs`（跨端，54 项，S2 起）与 Android `sdk/src/main/kotlin/build/amphora/sdk/settings/Catalog*.kt`；本文最后一次逐项对表是 2026-12-11，与代码不一致时以代码为准。落实 [`12`](12-REWRITE-DESIGN.md) 的 D6：App 里要有详细的图形与兼容设置，每项有分组、说明、默认值和理由；默认配置保证开箱体验。
 > 默认值以 12 的 D12（Proton Experimental tag）、D13（薄前缀）、D14（出画）、D16（Android fsync）为前提；覆盖层级已定（D15）。标"待验证"的默认值要在对应里程碑用数据定。
 
 ## 1. 原则
