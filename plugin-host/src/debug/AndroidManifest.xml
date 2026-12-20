@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!-- Debug builds only: headless Wasm plugin & transfer debug runner for real-device
+             experiment scripts (never compiled into release APKs or :sample). -->
+        <activity
+            android:name="build.amphora.plugin.host.internal.WasmPluginDebugActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            tools:ignore="ExportedActivity" />
+    </application>
+</manifest>

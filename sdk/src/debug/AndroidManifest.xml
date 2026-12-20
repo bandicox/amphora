@@ -10,13 +10,5 @@
             android:exported="true"
             android:process=":wine"
             tools:ignore="ExportedReceiver" />
-
-        <!-- Debug builds only: headless Wasm plugin & transfer debug runner for real-device
-             experiment scripts (never compiled into release APKs). -->
-        <activity
-            android:name="build.amphora.sdk.internal.plugin.WasmPluginDebugActivity"
-            android:exported="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar"
-            tools:ignore="ExportedActivity" />
     </application>
 </manifest>

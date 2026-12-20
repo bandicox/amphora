@@ -1,4 +1,4 @@
-package build.amphora.sdk.internal.plugin
+package build.amphora.plugin.host.internal
 
 import android.app.Activity
 import android.os.Bundle
@@ -12,7 +12,6 @@ import build.amphora.core.TransferSource
 import build.amphora.core.WasmInstallRequest
 import build.amphora.core.WasmPluginRuntime
 import build.amphora.core.replayPluginTranscript
-import build.amphora.sdk.internal.engine.OkHttpByteFetcher
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -21,11 +20,11 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * Debug-only headless entry point for exercising `WasmPluginRuntime`, `OkHttpByteFetcher`,
- * `OkHttpPluginHttpClient`, and `AndroidKeystorePluginVault` on a real Android device via `adb`
+ * Debug-only headless entry point for exercising `WasmPluginRuntime`, [WasmByteFetcher],
+ * [WasmPluginHttpClient], and [WasmAndroidKeystoreVault] on a real Android device via `adb`
  * (including `am force-stop` crash-recovery loops) without wiring any production App UI.
  *
- * Lives under `sdk/src/debug/` so it is never compiled into release APKs or `:sdk`'s release ABI.
+ * Lives under `plugin-host/src/debug/` so it is never compiled into release APKs or `:sample`.
  */
 internal class WasmPluginDebugActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,7 +44,7 @@ internal class WasmPluginDebugActivity : Activity() {
                 runCatching {
                     dataDir.mkdirs()
                     val runtime = WasmPluginRuntime(dataDir.path, allowLoopbackTest = allowLoopback)
-                    val vault = AndroidKeystorePluginVault(File(dataDir, "vault"))
+                    val vault = WasmAndroidKeystoreVault(File(dataDir, "vault"))
                     when (mode) {
                         "selftest" -> runSelfTest(runtime, vault)
                         "install_package" -> runInstallPackage(runtime, extras)
@@ -94,14 +93,14 @@ internal class WasmPluginDebugActivity : Activity() {
         }
     }
 
-    private fun runSelfTest(runtime: WasmPluginRuntime, vault: AndroidKeystorePluginVault): DebugResult {
+    private fun runSelfTest(runtime: WasmPluginRuntime, vault: WasmAndroidKeystoreVault): DebugResult {
         val probeScope = "debug.selftest:0000"
         val probeSlot = "probe"
         val probeVal = "ok-${System.currentTimeMillis()}"
         vault.setSecret(probeScope, probeSlot, probeVal)
         val readBack = vault.getSecret(probeScope, probeSlot)
         vault.deleteSecret(probeScope, probeSlot)
-        check(readBack == probeVal) { "AndroidKeystorePluginVault roundtrip mismatch" }
+        check(readBack == probeVal) { "WasmAndroidKeystoreVault roundtrip mismatch" }
         val installedCount = runtime.listInstalled().size
         return DebugResult(
             ok = true,
@@ -134,7 +133,7 @@ internal class WasmPluginDebugActivity : Activity() {
 
     private fun runCatalogQuery(
         runtime: WasmPluginRuntime,
-        vault: AndroidKeystorePluginVault,
+        vault: WasmAndroidKeystoreVault,
         mode: String,
         extras: Bundle?,
     ): DebugResult {
@@ -144,8 +143,8 @@ internal class WasmPluginDebugActivity : Activity() {
         val apiBaseOverride = args.getString(EXTRA_API_BASE_OVERRIDE)?.takeIf { it.isNotBlank() }
         val pageSize = args.getInt(EXTRA_PAGE_SIZE, 20).coerceIn(1, 50).toUInt()
         val pageToken = args.getString(EXTRA_PAGE_TOKEN)?.takeIf { it.isNotBlank() }
-        val http = OkHttpPluginHttpClient()
-        val fetcher = OkHttpByteFetcher("AmphoraDebugRunner/0.3")
+        val http = WasmPluginHttpClient()
+        val fetcher = WasmByteFetcher("AmphoraDebugRunner/0.3")
         val session =
             runtime.openSession(
                 config =
@@ -158,7 +157,7 @@ internal class WasmPluginDebugActivity : Activity() {
                 http = http,
                 vault = vault,
                 fetcher = fetcher,
-                workRunner = JvmPluginWorkRunner(),
+                workRunner = WasmJvmWorkRunner(),
             )
         val t0 = System.nanoTime()
         val page =
@@ -186,18 +185,14 @@ internal class WasmPluginDebugActivity : Activity() {
         )
     }
 
-    private fun runGetGame(
-        runtime: WasmPluginRuntime,
-        vault: AndroidKeystorePluginVault,
-        extras: Bundle?,
-    ): DebugResult {
+    private fun runGetGame(runtime: WasmPluginRuntime, vault: WasmAndroidKeystoreVault, extras: Bundle?): DebugResult {
         val args = requireNotNull(extras) { "missing intent extras" }
         val pluginId = requireNotNull(args.getString(EXTRA_PLUGIN_ID)) { "missing plugin_id" }
         val gameId = requireNotNull(args.getString(EXTRA_GAME_ID)) { "missing game_id" }
         val locale = args.getString(EXTRA_LOCALE)?.takeIf { it.isNotBlank() } ?: "en-US"
         val apiBaseOverride = args.getString(EXTRA_API_BASE_OVERRIDE)?.takeIf { it.isNotBlank() }
-        val http = OkHttpPluginHttpClient()
-        val fetcher = OkHttpByteFetcher("AmphoraDebugRunner/0.3")
+        val http = WasmPluginHttpClient()
+        val fetcher = WasmByteFetcher("AmphoraDebugRunner/0.3")
         val session =
             runtime.openSession(
                 config =
@@ -210,7 +205,7 @@ internal class WasmPluginDebugActivity : Activity() {
                 http = http,
                 vault = vault,
                 fetcher = fetcher,
-                workRunner = JvmPluginWorkRunner(),
+                workRunner = WasmJvmWorkRunner(),
             )
         val t0 = System.nanoTime()
         val game = session.getGame(gameId, CancelToken())
@@ -237,7 +232,7 @@ internal class WasmPluginDebugActivity : Activity() {
 
     private fun runInstallGame(
         runtime: WasmPluginRuntime,
-        vault: AndroidKeystorePluginVault,
+        vault: WasmAndroidKeystoreVault,
         dataDir: File,
         extras: Bundle?,
     ): DebugResult {
@@ -258,8 +253,8 @@ internal class WasmPluginDebugActivity : Activity() {
         val maxAttempts = args.getInt(EXTRA_MAX_ATTEMPTS, 8).coerceIn(1, 16).toUInt()
         val recordTranscriptPath = args.getString(EXTRA_RECORD_TRANSCRIPT_PATH)?.takeIf { it.isNotBlank() }
 
-        val http = OkHttpPluginHttpClient()
-        val fetcher = OkHttpByteFetcher("AmphoraDebugRunner/0.3")
+        val http = WasmPluginHttpClient()
+        val fetcher = WasmByteFetcher("AmphoraDebugRunner/0.3")
         val session =
             runtime.openSession(
                 config =
@@ -272,7 +267,7 @@ internal class WasmPluginDebugActivity : Activity() {
                 http = http,
                 vault = vault,
                 fetcher = fetcher,
-                workRunner = JvmPluginWorkRunner(),
+                workRunner = WasmJvmWorkRunner(),
             )
         val t0 = System.nanoTime()
         val lastLogNs = AtomicLong(t0)

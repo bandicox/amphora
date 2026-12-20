@@ -1,7 +1,7 @@
 # 21 · 全仓深度审计与待定项推进清单
 
-日期：2026-12-17  
-范围：`amphora`（`amphora-steam`）、`amphora-engine`、`amphora-cache`、`depotcore`、`wine-arm64ec`、`wrapper-bionic`、`amphora-plugin-{itch,vapor}`。  
+日期：2026-12-17（最后更新：2026-12-20）  
+范围：`amphora`（`amphora-steam`）、`amphora-engine`、`amphora-cache`、`depotcore`、`wine-arm64ec`、`wrapper-bionic`、`amphora-plugin-itch`（及独立外部插件）。  
 推进纪律：**一次只推进 1 个主题，先充分调研与对齐再改动，不跨仓并发铺摊子；每项完成后勾选并附验证证据。**  
 2026-12-17 转向：D20 `amphora-core` 立即启动（见 [`12`](12-REWRITE-DESIGN.md) D19–D21 与 §3.8）。凡被 core 第一刀取代的 Kotlin / 旧原型修补项标「→ 并入 core S1」，不再在旧实现里修；留在平台层的真问题照常推进。
 
@@ -18,8 +18,12 @@
 - [x] **P · 最小 Wasm 沙箱插件运行时（`wasmi 2.0.6` + Protobuf v3 + 浏览器凭证模型）+ 真实 `itch.io` Wasm 插件 + Android/macOS 双端接线（2026-12-20，Gemini Carbon 独立冷审 3 Blocker / 6 High / 3 Medium / 1 Low 全量闭环）**：
   - **纯 Rust 零 C 依赖沙箱与契约**：新增 `core/amphora-plugin-proto`（`prost 0.14.6`，无 `protoc`）与 `amphora-core::plugin`（`wasmi 2.0.6`，`stable/std/validate/auto-dispatch`，禁用 `multi-memory`/`memory64`/`custom-page-sizes`，强制零宿主 import、严格导出签名校验、单线性内存 `max_memory_bytes` + `table_elements(4096)` + 单次 fuel 上限 + `dealloc` 独立 fuel 补给、trap/fuel 耗尽自动标毒并重建干净实例）；严格 Ed25519 manifest 验签（`amphora-plugin-v1\n` 域分离）与跨升级发布者公钥钉死、`allowed_domains`（含 `ByteFetcher` 整包下载重定向链路透传）/ 精确 `secret_domains` / `secret_slots` 隔离（跨源 30x 重定向清除全部 `secret_header_names` + RFC 9110 头部字符校验 + 错误信息脱敏，原始凭证永不进 Wasm 线性内存与录制回放）、文件锁保护的 `ops.json` 事前持久化 + `ScopedKvStore` + Stage T `ArchiveJob`（保留已有 `game_dir` inode 与 `ext4 +F` casefold）与 403 `SourceAuthExpired` 回调桥、全离线确定性 `replay_plugin_transcript`。
   - **真实 `itch.io` Wasm 插件与双宿主**：`core/plugins/itch` 编译至 `wasm32-unknown-unknown`（`wasm-release` **`271,975 B` / `265.6 KiB`**，零 import），覆盖 API Key 鉴权、已购/收藏/创作者库、搜索、6 个浏览频道（无依赖 HTML 解析与 `page:offset` 分页）、详情、butler 构建下载、收敛快路径、403 续签与 `ExePicker`；Android `:sdk` 落地 `WasmPluginBridge.kt`（`HttpUrlConnectionPluginHttpClient` 50 ms 取消轮询 + `AndroidKeystorePluginVault` 密钥失效自愈，`.wasm` 仅进测试 `hostNativeJar`，APK 零 `.wasm`）与 JVM E2E；macOS `AmphoraKit` 落地 `MacPluginHost.swift` + `amphora-cli plugin {list,install,replay}`（`./macos/smoke.sh` **20/20 PASS**）。
-  - **实测体量与验收**：`cargo tree -p amphora-core -e build` 零 C 构建依赖；`libamphora_core.so`（AGP strip 后，含 S0+S1+S2+T+P）**`3,453,424 B`（`3.29 MiB`）**（其中 Stage P `.text` 约 **`1.02 MiB`**：`wasmi*` 631 KiB + `wasmparser` 138 KiB + `plugin` 275 KiB + `prost/proto` 3 KiB），`app-release.apk` **`9,624,836 B`（`9.18 MiB`）**，16 KB 页对齐含 RELRO 全绿；Rust **47/47**（`AMPHORA_REQUIRE_WASM_E2E=1`）、Swift 6 **20/20**、Android 全量门禁与 API 快照全绿；Y700 `HA262AAH` 实机装包跑 `smoke.sh` **9/9（28 s）** 零回归（注：`itch.wasm` 实测于 JVM 与 macOS ARM64 宿主，Y700 暂未单跑 `wasmi` 真机基准）。旧外部 `amphora-plugin-itch`/`depotcore` APK 保持未动（P3）。
-- [ ] **E1 · Steam 七条判据硬实验（进行中 · 标准档止损 12 会话 / 7 日，起始 2026-12-20）**：冻结契约、20+22 事件/效果清单、改写后判据 #4（≤ 44）/ #6（手写逻辑 ≤ 3,500 行）与降级路径见 [`25`](25-E1-STEAM-EXPERIMENT-CONTRACT.md)；当前执行第 0 步（Stage T T-1..T-4 + `:sdk` OkHttp 5.3.2 + 冻结契约与限额 + Android 调试入口）。
+  - **实测体量与验收**：`cargo tree -p amphora-core -e build` 零 C 构建依赖；`libamphora_core.so`（AGP strip 后，含 S0+S1+S2+T+P）**`3,453,424 B`（`3.29 MiB`）**（其中 Stage P `.text` 约 **`1.02 MiB`**：`wasmi*` 631 KiB + `wasmparser` 138 KiB + `plugin` 275 KiB + `prost/proto` 3 KiB），`app-release.apk` **`9,624,836 B`（`9.18 MiB`）**，16 KB 页对齐含 RELRO 全绿；Rust **47/47**（`AMPHORA_REQUIRE_WASM_E2E=1`）、Swift 6 **20/20**、Android 全量门禁与 API 快照全绿；Y700 `HA262AAH` 实机装包跑 `smoke.sh` **9/9（28 s）** 零回归，且随后于 E1 阶段完成 Y700 `wasmi` 真机基准与全链路实测。旧外部 `amphora-plugin-itch`/`depotcore` APK 保持未动（P3）。
+- [x] **E1 无账号 Wasm 商店实验与 `.apkg` / `PrepareLaunch` / Android `:plugin-host` 生产化闭环（2026-12-20，`714d3be` / `a5a12ee` / `bdb3203` + Gemini Carbon 冷审 6 High / 5 Medium / 2 Low 全量闭环）**：
+  - **第 0 步（`714d3be`）**：[`25`](25-E1-STEAM-EXPERIMENT-CONTRACT.md) 冻结契约与限额、Stage T T-1..T-4 瓶颈修复（Y700 小文件 `3,651–3,898 files/s` 提升 10.5–11.2×；OkHttp 5.3.2 + 256 KiB JNA 合并 `194.8 MiB/s`、JNA `write` 降 32×）。
+  - **并发传输与强杀收敛（`a5a12ee`）**：`RunTransferJob` 接入共核 + 双宿主 `PluginWorkRunner`、禁止头黑名单、大小写不敏感已提交路径收敛、稀疏/零分片处理、4 MiB / 2 s checkpoint 刷盘；Y700 实机 **20× `am force-stop`** 强杀重启续传收敛 + **530 文件逐字节一致性**通过，`smoke.sh` **9/9（28 s）**。
+  - **`.apkg` 运行时、`.7z`、`PrepareLaunch` 与 Android FGS（`bdb3203`）**：纯 Rust `sevenz-rust2`（0.28.0，0 C 依赖）`.7z` 安全解压；单文件 Ed25519 `.apkg` 包 `inspect`/`install`；`CAP_LAUNCH_PREPARE = 32` + `PrepareLaunch`（proto 合计 **21 事件 + 23 效果 = 44**，压线满足 `≤ 44`）、PE + AnyCPU `.NET` 架构探测、受保护启动 env 过滤、`fetch_allowed_url`；Android `:plugin-host` 落地 **AIDL + Wasm 双传输**（`:sdk` / `:plugin-api` / `:sample` 零漂移，APK 0 `.wasm`）+ `WasmDownloadService`（`dataSync` FGS 保障 Android 16 息屏存活）；`:app` 商店 Tab 新增 `.apkg` 选择器与 Ed25519 公钥/域名/密钥读取确认框；macOS `amphora-cli` 补齐 `install-bundle` / `prepare-launch`（**20/20 Swift 6 PASS**）；Y700 实机装入 **214 KB `.apkg`** → **9/9** 封面缓存 → 跨息屏 **179.5 s** 安装 **259 MiB** 游戏 → **3.3 s** 冷态 `.7z` 离线运行期归档部署 → **6.0 s** 进 Vulkan 3D **120 Hz / 8.33 ms**，`smoke.sh` **9/9（27 s）**。
+- [ ] **Wasm 认证 UI（表单 / 二维码 `PromptAuth`）+ `itch.apkg` 与账号态在线流**：归入下一主线三选一候选（见 [`24`](24-ENGINEERING-CONTROL-AND-EXECUTION-PLAN.md) 与 [`25`](25-E1-STEAM-EXPERIMENT-CONTRACT.md)），待用户拍板后再启动。
 - [ ] **S3+ · 注册表、存档、启动意图**：`WineRegistry`、`GameBackup` v2（处理 Android SAF 不可 seek 流、「wineserver 已停」前置凭证）、规范化启动意图（core 只产出跨端共享的 `ResolvedLaunch`）。
 - [ ] **macOS 发布前门槛（铺开 SwiftUI 前）**：`AmphoraKit` CLI 跑稳商业游戏后再开工 SwiftUI；对外分发前再开通付费 Apple 账号完成 Developer ID 签名公证（开发期保持 `amfi-allow` + 正式内层 `.app` 布局）。
 
@@ -61,7 +65,7 @@ B4.1 留在平台层，优先；B4.2 保留但优先级较低。
 
 ## 二、8 项历史待定决策（2026-12-17 已全部拍板）
 
-- [x] **D-Pending 1 · 三插件仓固定 `debug.keystore` + `vapor` Release 签名**：**已落地**——为 `depotcore`、`amphora-plugin-itch`、`amphora-plugin-vapor` 生成并固定公开密码 `app/debug.keystore`，同步补齐 `vapor`/`depotcore` Release 签名与 `amphora.requireReleaseSigning` 校验。
+- [x] **D-Pending 1 · 插件仓固定 `debug.keystore` + Release 签名**：**已落地**——为 `depotcore`、`amphora-plugin-itch` 及外部插件仓生成并固定公开密码 `app/debug.keystore`，同步补齐 Release 签名与 `amphora.requireReleaseSigning` 校验。
 - [x] **D-Pending 2 · `docs/multiplatform-plan` 分支与 `stash@{0}` 处置**：**已落地**——抽出 SIP/AMFI 4 层矩阵与 macOS 27.2.1 实证落成 `docs/research/22-MACOS-AMFI-SIP-DEV-GUIDE.md`，已删除 `docs/multiplatform-plan`（本地+远端）、`stash@{0}`、旧本地分支与 `amphora-engine-nix` worktree。
 - [x] **D-Pending 3 · Wine Gecko (`mshtml`) 策略 + 无运行时 UX**：**已落地**——`EngineEnv.kt` 默认禁用 `mshtml=` 抑制 Wine Gecko 明文 HTTP 弹窗，`GameScreen.kt` 缺运行时时主按钮直接切换为一键「安装运行时」并展示实时进度（`msg_runtime_update_started` 核实此前已修）。
 - [x] **D-Pending 4 · Android 下一主线排序**：**已拍板**——审计 Batch 2–4 清完后，以 **10–20 款真实商业游戏压测驱动** 优先（撞到真问题再修）；iDroid 剩余 7 项与底层微调降为按需触发。
@@ -92,7 +96,7 @@ B4.1 留在平台层，优先；B4.2 保留但优先级较低。
 - [ ] 附：FTL PanVK `VK_DRIVER_ID_MESA_PANVK` 断言；Wave 3 PowerVR（Pixel 10/11）DXVK 3.2 纯色屏修复。
 
 ### C. macOS CLI 商业游戏达标缺口（进入 SwiftUI 阶段前）
-- [ ] 真实重度商业 Steam 游戏（UE5/DX11/DX12）与 32 位 `ColdClientLoader` 在 `MAP_JIT`/FEX 下端到端验证。
+- [ ] 真实重度商业 Steam 游戏（UE5/DX11/DX12）与 32 位离线启动加载器在 `MAP_JIT`/FEX 下端到端验证。
 - [ ] 图形：`keyedmutex64`（KosmicKrisp `VK_KHR_external_memory_fd`）、Mullion D3D11 Tessellation `exit=5`、动态 `LoadLibrary("d3d12.dll")` 路由、是否跟进 `vkd3d-proton + KosmicKrisp`、~50% VRAM 上限、云端 Fossilize `.foz` 跨进程 Metal Pipeline Archive 命中。
 - [ ] FEX / Wine 12 macOS：`FEX_DISKCACHE` 容量淘汰、`MAP_JIT`/SMC race/64 KB segmented commit、`winebus.sys` 手柄震动、`winemac.drv` CrossOver 体验补丁、`winecoreaudio` 蓝牙保护、VideoToolbox 过场硬解验证。
 - [ ] 跨平台前置：`fixes/` 分平台过滤（`target/os/arch/driver`）、着色器池容量扩容、`GameLibrary` 4 层 ID。（`amphora-cache` 分 `target` 签名通道 → 并入 core S1；绑定选型 → core S0 已定 UniFFI+JNA。）

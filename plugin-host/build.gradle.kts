@@ -9,6 +9,9 @@ plugins {
 // install orchestration and its own registry.json / installs.json / games.json.
 android {
     namespace = "build.amphora.plugin.host"
+    defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
 }
 
 dependencies {
@@ -20,4 +23,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
     testRuntimeOnly(project(path = ":core", configuration = "hostNative"))
+
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

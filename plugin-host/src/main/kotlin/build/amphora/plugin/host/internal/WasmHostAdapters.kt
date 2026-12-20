@@ -28,6 +28,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -368,6 +369,9 @@ internal class WasmByteFetcher(
 ) : ByteFetcher {
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
 
+    /** Number of `TransferStreamSink.write` JNA crossings performed by this fetcher. */
+    internal val jnaWriteCount = AtomicLong(0L)
+
     fun cancelAll() {
         for (call in activeCalls) {
             runCatching { call.cancel() }
@@ -474,6 +478,7 @@ internal class WasmByteFetcher(
                                     if (n > 0) {
                                         filled += n
                                         if (filled == buffer.size) {
+                                            jnaWriteCount.incrementAndGet()
                                             sink.write(buffer.copyOf())
                                             filled = 0
                                         }
@@ -482,11 +487,13 @@ internal class WasmByteFetcher(
                             }
                             if (filled > 0) {
                                 if (cancel.isCancelled()) throw TransferException.Cancelled()
+                                jnaWriteCount.incrementAndGet()
                                 sink.write(buffer.copyOf(filled))
                                 filled = 0
                             }
                         } catch (ioe: IOException) {
                             if (filled > 0 && !cancel.isCancelled() && !call.isCanceled()) {
+                                jnaWriteCount.incrementAndGet()
                                 sink.write(buffer.copyOf(filled))
                             }
                             throw ioe
@@ -675,6 +682,8 @@ internal class WasmAndroidKeystoreVault(
 /** Hermetic in-memory [PluginSecretVault] for JVM unit tests. */
 internal class WasmInMemorySecretVault : PluginSecretVault {
     private val secrets = ConcurrentHashMap<Pair<String, String>, String>()
+
+    fun peek(scope: String, slot: String): String? = secrets[scope to slot]
 
     override fun getSecret(scope: String, slot: String): String? = secrets[scope to slot]
 

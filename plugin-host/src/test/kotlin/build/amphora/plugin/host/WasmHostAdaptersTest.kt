@@ -1,8 +1,11 @@
-package build.amphora.sdk.internal.plugin
+package build.amphora.plugin.host
 
 import build.amphora.core.ArchiveFormat
 import build.amphora.core.ArchiveJobSpec
+import build.amphora.core.ByteFetcher
 import build.amphora.core.CancelToken
+import build.amphora.core.FetchRequest
+import build.amphora.core.FileDownloadSpec
 import build.amphora.core.PluginHttpRequest
 import build.amphora.core.PluginKeyValue
 import build.amphora.core.PluginRuntimeException
@@ -11,10 +14,16 @@ import build.amphora.core.TransferLimits
 import build.amphora.core.TransferObserver
 import build.amphora.core.TransferProgress
 import build.amphora.core.TransferSource
+import build.amphora.core.TransferStreamSink
 import build.amphora.core.WasmInstallRequest
 import build.amphora.core.WasmPluginRuntime
+import build.amphora.core.downloadFile
 import build.amphora.core.replayPluginTranscript
-import build.amphora.sdk.internal.engine.OkHttpByteFetcher
+import build.amphora.core.runArchiveJob
+import build.amphora.plugin.host.internal.WasmByteFetcher
+import build.amphora.plugin.host.internal.WasmInMemorySecretVault
+import build.amphora.plugin.host.internal.WasmJvmWorkRunner
+import build.amphora.plugin.host.internal.WasmPluginHttpClient
 import com.sun.net.httpserver.HttpServer
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -28,6 +37,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -39,7 +49,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-class WasmPluginBridgeTest {
+class WasmHostAdaptersTest {
     @get:Rule
     val temp = TemporaryFolder()
 
@@ -184,9 +194,9 @@ class WasmPluginBridgeTest {
         assertEquals("io.itch", summary.pluginId)
         assertEquals(listOf("api.itch.io"), summary.secretDomains)
 
-        val vault = InMemoryPluginSecretVault()
-        val http = OkHttpPluginHttpClient()
-        val fetcher = OkHttpByteFetcher("AmphoraTest")
+        val vault = WasmInMemorySecretVault()
+        val http = WasmPluginHttpClient()
+        val fetcher = WasmByteFetcher("AmphoraTest")
         val session =
             runtime.openSession(
                 config =
@@ -199,7 +209,7 @@ class WasmPluginBridgeTest {
                 http = http,
                 vault = vault,
                 fetcher = fetcher,
-                workRunner = JvmPluginWorkRunner(),
+                workRunner = WasmJvmWorkRunner(),
             )
         val cancel = CancelToken()
         assertFalse(session.status().ready)
@@ -289,9 +299,13 @@ class WasmPluginBridgeTest {
     }
 
     @Test
-    fun `OkHttpPluginHttpClient enforces allowedDomains, supports PATCH, and strips secret headers`() {
+    fun `WasmPluginHttpClient enforces domains, PATCH, forbidden headers, and secret stripping`() {
+        val seenProxyAuth = AtomicReference<String?>("UNSET")
+        val seenAcceptEncoding = AtomicReference<String?>("UNSET")
         server.createContext("/patch-ok") { ex ->
             assertEquals("PATCH", ex.requestMethod)
+            seenProxyAuth.set(ex.requestHeaders.getFirst("Proxy-Authorization"))
+            seenAcceptEncoding.set(ex.requestHeaders.getFirst("Accept-Encoding"))
             val body = ex.requestBody.use { it.readBytes() }
             ex.sendResponseHeaders(200, body.size.toLong())
             ex.responseBody.use { it.write(body) }
@@ -301,13 +315,18 @@ class WasmPluginBridgeTest {
             ex.sendResponseHeaders(302, -1)
             ex.close()
         }
-        val client = OkHttpPluginHttpClient()
+        val client = WasmPluginHttpClient()
         val patchResp =
             client.send(
                 PluginHttpRequest(
                     method = "PATCH",
                     url = "$baseUrl/patch-ok",
-                    headers = listOf(PluginKeyValue("Content-Type", "application/json")),
+                    headers =
+                    listOf(
+                        PluginKeyValue("Content-Type", "application/json"),
+                        PluginKeyValue("Proxy-Authorization", "Basic should-be-stripped"),
+                        PluginKeyValue("Accept-Encoding", "gzip"),
+                    ),
                     body = """{"ok":true}""".encodeToByteArray(),
                     followRedirects = true,
                     timeoutMs = 5_000u,
@@ -320,6 +339,9 @@ class WasmPluginBridgeTest {
             )
         assertEquals(200u, patchResp.status)
         assertEquals("""{"ok":true}""", patchResp.body.decodeToString())
+        assertNull("forbidden Proxy-Authorization header must not be sent", seenProxyAuth.get())
+        assertEquals("identity", seenAcceptEncoding.get())
+
         try {
             client.send(
                 PluginHttpRequest(
@@ -382,7 +404,7 @@ class WasmPluginBridgeTest {
     }
 
     @Test
-    fun `OkHttpPluginHttpClient cancels stalled request promptly via CancelToken`() {
+    fun `WasmPluginHttpClient cancels stalled request promptly via CancelToken`() {
         server.createContext("/stall") { ex ->
             try {
                 Thread.sleep(10_000)
@@ -390,7 +412,7 @@ class WasmPluginBridgeTest {
             }
             runCatching { ex.close() }
         }
-        val client = OkHttpPluginHttpClient()
+        val client = WasmPluginHttpClient()
         val cancel = CancelToken()
         val t0 = System.nanoTime()
         Thread {
@@ -421,17 +443,17 @@ class WasmPluginBridgeTest {
     }
 
     @Test
-    fun `ByteFetcher blocks plugin ArchiveJob 302 redirect outside allowedDomains`() {
+    fun `WasmByteFetcher blocks plugin ArchiveJob 302 redirect outside allowedDomains`() {
         server.createContext("/dl-redir-evil") { ex ->
             ex.responseHeaders.add("Location", "https://evil.example/payload.zip")
             ex.sendResponseHeaders(302, -1)
             ex.close()
         }
-        val fetcher = OkHttpByteFetcher("AmphoraTest")
+        val fetcher = WasmByteFetcher("AmphoraTest")
         // Drive via real ArchiveJob enforcing plugin allowedDomains on redirect:
         val ex =
             runCatching {
-                build.amphora.core.runArchiveJob(
+                runArchiveJob(
                     spec =
                     ArchiveJobSpec(
                         opId = "redir-test",
@@ -450,12 +472,8 @@ class WasmPluginBridgeTest {
                         limits = TransferLimits(1u, 1u, 0uL, 0uL, 0uL, 0uL, null),
                     ),
                     fetcher =
-                    object : build.amphora.core.ByteFetcher {
-                        override fun fetch(
-                            request: build.amphora.core.FetchRequest,
-                            sink: build.amphora.core.TransferStreamSink,
-                            cancel: CancelToken,
-                        ) {
+                    object : ByteFetcher {
+                        override fun fetch(request: FetchRequest, sink: TransferStreamSink, cancel: CancelToken) {
                             fetcher.fetch(
                                 request.copy(
                                     allowedDomains = listOf("cdn.itch.zone"),
@@ -479,6 +497,45 @@ class WasmPluginBridgeTest {
             "expected blocked domain error, got: ${ex?.message}",
             ex?.message?.contains("evil.example") == true || ex?.message?.contains("allowed") == true,
         )
+    }
+
+    @Test
+    fun `WasmByteFetcher coalesces 8 KiB reads into 256 KiB JNA writes`() {
+        val oneMiB = ByteArray(1024 * 1024) { (it * 17 + 9).toByte() }
+        server.createContext("/trickle") { ex ->
+            ex.sendResponseHeaders(200, oneMiB.size.toLong())
+            ex.responseBody.use { out ->
+                var pos = 0
+                while (pos < oneMiB.size) {
+                    val step = minOf(8 * 1024, oneMiB.size - pos)
+                    out.write(oneMiB, pos, step)
+                    out.flush()
+                    pos += step
+                }
+            }
+        }
+        val fetcher = WasmByteFetcher("AmphoraTest")
+        val dest = File(temp.root, "trickle.part")
+        downloadFile(
+            spec =
+            FileDownloadSpec(
+                sources = listOf(TransferSource("local", baseUrl, "", emptyList(), 10u)),
+                urlPath = "/trickle",
+                partPath = dest.path,
+                expectedSize = oneMiB.size.toULong(),
+                maxDownloadBytes = oneMiB.size.toULong(),
+                limits = TransferLimits(1u, 2u, 0uL, 0uL, 0uL, 0uL, null),
+            ),
+            fetcher = fetcher,
+            observer =
+            object : TransferObserver {
+                override fun onProgress(progress: TransferProgress) {}
+                override fun onSourceAuthExpired(sourceId: String): TransferSource? = null
+            },
+            cancel = CancelToken(),
+        )
+        assertArrayEquals(oneMiB, dest.readBytes())
+        assertEquals(4L, fetcher.jnaWriteCount.get())
     }
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }

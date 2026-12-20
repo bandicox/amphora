@@ -1,8 +1,9 @@
 # 25 · Stage E1（Steam 七条判据硬实验）冻结契约与止损预算
 
 - 生效日期：2026-12-20（Stage P `1732390` 三条 CI 全绿 + Fable 5.2 独立复盘与 Y700 真机探针完成之后）
+- 当前状态（2026-12-20）：**无账号 Wasm 商店实验轨道（Account-Free E1）已全部验证完成并落地生产宿主（`714d3be` / `a5a12ee` / `bdb3203`）**；**账号态在线流（长连接扫码/重登/心跳/断网恢复、宿主 Wasm 认证 UI、`depotcore` 交替吞吐 A/B 与账号录制回放）延后至下一主线拍板**（见 [`24`](24-ENGINEERING-CONTROL-AND-EXECUTION-PLAN.md)）。
 - 依据文档：[`2026-12-19-fable-deep-architecture-review.md`](../conversations/2026-12-19-fable-deep-architecture-review.md)（§3.10、§5.4、P1–P5）、[`2026-12-20-fable-stage-p-and-e1-review.md`](../conversations/2026-12-20-fable-stage-p-and-e1-review.md)
-- 目标：用硬实测回答「Steam 协议是否应进入 `wasmi` 零导入沙箱插件体系」，并决定长期架构归宿。
+- 目标：用硬实测回答「复杂商店下载与启动准备是否应进入 `wasmi` 零导入沙箱插件体系」，并决定长期架构归宿。
 
 ---
 
@@ -12,7 +13,7 @@
 - **中途检查点**：
   1. **第 1 步结束**：core 非阻塞事件投递驱动器 + 通用 WebSocket / Timer + macOS 跑通 Steam 会话（扫码登录、令牌入槽、重登、10 分钟心跳、断网恢复）。若被迫引入同步宿主导入（推翻 P2）或超出冻结清单 > 2 种，立即按不通过止损。
   2. **第 3 步结束**：macOS 端完整下载测试游戏，并与 Y700 `depotcore` 目录树逐文件 SHA-256 比对一致；同步评估手写逻辑代码量走势是否触发判据 #6 上限。
-- **当前进度**：会话 1 / 12（2026-12-20），**第 0 步代码与 Y700 合成硬件基准已完成并全门禁通过**（仅余待用户指定游戏后采集 Y700 `depotcore` 真游戏吞吐基线），下一步进入第 1 步。
+- **当前进度**：2026-12-20，**无账号 Wasm 商店实验轨道已完成并实机闭环**（`714d3be` + `a5a12ee` + `bdb3203`）：已验证 `:sdk` / `:plugin-api` / `:sample` 零漂移、协议分支 `44 <= 44`、核心 0 C 依赖、APK 0 `.wasm`、Y700 20× `am force-stop` 530 文件逐字节一致性与 259 MiB 息屏 FGS 安装 + 120 FPS Vulkan 实机启动。账号态在线流与 Wasm 认证 UI（`PromptAuth`）已延后至下一主线决策。
 
 ---
 
@@ -36,6 +37,10 @@
 - **Plugin → Host 效果（22 种）**：
   - Stage P 既有（15 种）：`SetPluginStatus`、`KvGet`、`KvPut`、`KvDelete`、`SecretCheck`、`SecretDelete`、`HttpRequest`、`PromptAuth`、`CatalogPageResult`、`GameDetailResult`、`RunArchiveJob`、`UpdateTransferSource`、`InstallComplete`、`OpComplete`、`OpFailed`。
   - Stage E1 冻结新增（7 种，对应 §3.10）：`WsConnect`、`WsSend`、`WsClose`、`SetTimer`（`delay_ms == 0` 表示撤销）、`SecretPut`、`SecretGet`、`RunTransferJob`（紧凑 T-5 编码：作业级密钥 + 原始 20 字节哈希 + URL 模板）。
+- **Stage E1 实测追加（`bdb3203`，精确压线至判据 #4 上限 44）**：
+  - 事件 +1（#21）：`PrepareLaunchEvent`（配 `CAP_LAUNCH_PREPARE = 32`、PE + AnyCPU `.NET` 架构探测与持久 `runtime_files` 列表）
+  - 效果 +1（#23）：`PrepareLaunchResultEffect`（受保护启动环境变量过滤、运行期配置原子写删；另复用 `RunArchiveJobEffect` 支持纯 Rust `.7z` 解压至插件 `runtime_dir`）
+  - 合计：**21 事件 + 23 效果 = 44**，由 `amphora-plugin-proto` 单测强制断言 `<= 44`。
 - **不计入新种类的字段追加**：
   - `PluginEvent.now_epoch_ms`（宿主确定性时钟，P-6）
   - `InitEvent.host_protocol_version`（协议版本协商，P-5）与 `InitEvent.rng_seed`（确定性 32 字节随机种子，P-6）
@@ -89,4 +94,21 @@
 - **M4 Pro（macOS）**：
   - T-1 2,000 小文件（debug，8 worker）：**`143 ms`（`13,986 files/s`）**（修复前 `81 files/s`，提升 ~172×）。
   - `amphora-core` **45/45** + `amphora-plugin-itch` **3/3** + `amphora-plugin-proto` **2/2** + `macos/smoke.sh` **20/20** PASS；`amphora_plugin_itch.wasm`（`-O3`）`374,180 B`；`libamphora_core.so`（arm64-v8a stripped）`3,494,160 B`；判据 #3 零 Steam 泄漏；Release APK 0 `.wasm` & 0 `WasmPluginDebugActivity`。
-- **待补项（不阻塞第 1 步）**：用户指定 3–8 GB 免费测试游戏后，记录 Y700 `depotcore` 3 轮真游戏基线与账号安排。
+- **待补项（随账号态轨道延后）**：用户决定是否启动账号态在线流后，再采集 Y700 `depotcore` 3 轮同游戏吞吐 A/B（判据 #1）与账号录制无网回放（判据 #7）。
+
+### 无账号 Wasm 商店实验闭环（2026-12-20，`a5a12ee` + `bdb3203`）
+
+- **架构与门禁硬指标（全部通过）**：
+  - **接口零漂移与 APK 洁净度**：`:sdk` / `:plugin-api` / `:sample` 公开面零漂移；Debug/Release APK 含 **0 个 `.wasm`**；`amphora-core` 保持 **0 C 构建依赖**（含新增纯 Rust `sevenz-rust2` 0.28.0 `.7z` 抽提）；
+  - **判据 #3（零私有商店/协议泄漏）**：宿主与 `amphora-core` / `amphora-plugin-proto` 零私有插件名、非官方运行期名或第三方镜像域名；
+  - **判据 #4（协议分支预算 ≤ 44）**：追加 `PrepareLaunchEvent` + `PrepareLaunchResultEffect`（`CAP_LAUNCH_PREPARE = 32`）后合计 **21 + 23 = 44**，`amphora-plugin-proto` 单测强制锁死上限 `≤ 44`；
+  - **判据 #5（体积）**：无账号私有 E1 Wasm 商店插件 `.apkg` 整包 **`214 KB`**（远低于 2 MiB 门禁）；
+  - **代码评审**：Gemini Carbon 独立冷审 **6 High / 5 Medium / 2 Low** 全部裁决并修复闭环；macOS `amphora-cli` 新增 `install-bundle` / `prepare-launch`，`./macos/smoke.sh` **20/20 Swift 6 PASS**。
+- **判据 #2 实测（`a5a12ee` — 并发传输与强杀收敛）**：
+  - 接入 `RunTransferJob` + 双宿主 `PluginWorkRunner`、禁止头黑名单、大小写不敏感已提交路径收敛、稀疏/零分片处理与每 4 MiB / 2 s checkpoint 刷盘；
+  - Y700 `HA262AAH` 实机下载中途执行 **20× `am force-stop`** 强杀重启续传循环，全部收敛且 **530 个文件逐字节一致性（byte-for-byte parity）通过**；`tools/device/smoke.sh` **9/9 PASS（28 s）**。
+- **Android 生产化与 Y700 端到端实测（`bdb3203`）**：
+  - `:plugin-host` 落地 **AIDL + Wasm 双传输** 与 `WasmDownloadService`（`dataSync` 前台服务，保障 Android 16 息屏下载存活）；`:app` 商店 Tab 落地 `.apkg` 选择器与 Ed25519 公钥 / 网络域名 / 密钥读取确认弹窗；`fetch_allowed_url` 统一走 `allowed_domains` 校验；
+  - **Y700 `HA262AAH` 全链路实测（私有 E1 无账号 Wasm 商店插件）**：应用内安装 **214 KB `.apkg`** → 封面 **9/9** 缓存命中 → 经 FGS **跨息屏 179.5 s 完整安装 259 MiB 真实游戏** → 首次启动 **3.3 s** 完成冷态 `.7z` 离线启动运行期归档部署（`PrepareLaunch` + PE/AnyCPU `.NET` 探测 + 受保护 env 过滤）→ **6.0 s** 进入 Vulkan 3D 画面，稳跑 **120 Hz / 8.33 ms** 帧步调；`tools/device/smoke.sh` **9/9 PASS（27 s）**。
+- **明确延后项（归入下一主线三选一决策）**：
+  - 账号态在线 Steam 协议流（WebSocket 扫码登录、10 分钟心跳、断网恢复、判据 #7 账号录制回放）、宿主通用 Wasm 认证 UI（`PromptAuth` 表单/二维码）、以及与 `depotcore` 同游戏 3 轮交替吞吐对比（判据 #1）暂不继续投入，待用户拍板下一主线后再决定是否启动。

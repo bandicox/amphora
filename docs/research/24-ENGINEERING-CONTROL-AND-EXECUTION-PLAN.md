@@ -1,6 +1,6 @@
 # 24 · Vibe Coding 项目掌控体系与分阶段推进计划
 
-日期：2026-12-19  
+日期：2026-12-19（更新：2026-12-20）  
 来源：2026-12-18–19 跨仓现状盘点 + Devin（`gpt-6-3-astra-high`, `complex-seeker`）全仓只读诊断 + 主控独立源码复核。  
 核查基线：`amphora` `main`（`f986f8d`）/ `origin/core-s0`（PR #4 `c6a28d3`）、`amphora-engine`（`50b6f5d`，Release pin `5e13eb1`）、`amphora-cache`（`f41357d`）、`proton-wine`（远端 `dce50f8c3ee4`）、`wrapper-bionic`（`b83b056`，与 pin `df05ac7` 树等价）、`amphora-plugin-itch`（`f5ccdb3`）、`depotcore`（`b4c11d6`）。  
 关联文档：[`12-REWRITE-DESIGN.md`](12-REWRITE-DESIGN.md)、[`21-AUDIT-AND-PENDING-TRACKER.md`](21-AUDIT-AND-PENDING-TRACKER.md)、[`23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md`](23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md)。  
@@ -107,7 +107,7 @@ Amphora 当前最大的风险，**不是代码量超过人脑阅读上限，而�
 - [x] **1.2 统一帧时间尺子（不造第四套口径）**
   - 已抽取共享模块 `tools/device/frame_pacing.py` 供 `tools/device/profile.sh`（0.5s 周期重叠采样突破 128 帧窗口 + 环形缓冲断点识别 + `ready -> shown` + `50/100/500 ms` 卡顿计数与时间戳）与 `tools/mcp/amphora_mcp.py` 共用；
   - 用同一份 `tools/device/frame_pacing_golden.json` 黄金测试向量在 Python（`test_frame_pacing.py`）与 Kotlin（`FramePacingTrackerTest.kt`）双端锁死数值一致；
-  - 其余 Run Record JSON 落盘与 `TRACKING.md` 首页瘦身按需延后，不阻塞主线。
+  - `TRACKING.md` 首页瘦身与 `M0–m3.35` 归档（[`docs/archive/TRACKING-M0-M3.35.md`](../archive/TRACKING-M0-M3.35.md)）已于 2026-12-20 完成；其余 Run Record JSON 落盘按需延后，不阻塞主线。
 - [ ] **1.3 轻导航与跨仓插件契约闭环**（按需延后，暂不阻塞主线）
   - 在 `docs/` 收口 1 页不写动态数字的稳定入口（3 张稳定图 + D1–D21 索引 + `research/` 生命周期表）；
   - 补全插件协议变动时的跨仓消费者构建校验（`amphora-plugin-itch` / `depotcore` 覆盖 `amphora.pluginApiVersion` 编译验证）。
@@ -117,7 +117,21 @@ Amphora 当前最大的风险，**不是代码量超过人脑阅读上限，而�
 - [x] 接入 Android 并**删除 Kotlin 侧重复的通道 / 安装器 / tar-xz / Ed25519 代码**（归零 `B3.1` / `B4.3`），同期在本仓落地 `macos/` `AmphoraKit`（Swift 6 宿主库 + `amphora-cli` + 11 项 E2E 测试）实现 Android + macOS 双宿主验收（旧 `amphora-mac` 已删，Linux 暂不做，不上 Play）；待 S1 接入正式路径后再按需评估双线程有界 `xz` 解压。
 - [x] **掌控交付门槛**：死守「最终 commit 身份 == 刚校验安装身份」（消除 `RuntimeManager.kt` 重读 cached manifest 风险），Y700 真机 `m3.37` 安装 + `smoke.sh` **9/9 PASS（49 s）**，并经 Fable 5.2 两轮独立冷审与增量复核放行（含 H1–H4、M1–M8 与 N1–N5 闭环）。
 
-### 阶段 3：主线 2 — 按 [Doc 23](23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md) 推进底层硬核性能与稳定性
+### 阶段 2 扩展：`amphora-core` S2 → Stage T → Stage P → E1 无账号 `.apkg` 闭环（**已完成，2026-12-20**）
+- [x] **S2（`6a58e6e`）**：统一 `Recipe`（`target` + `fixesSeq`）、全量 54 项 `SettingsCatalog` + D15 解析与平台门控、`amphora-channel-v1` Fixes 签名通道与双宿主接线（Fable 5.2 冷审闭环，Y700 `m3.38` `smoke.sh` 9/9）。
+- [x] **Stage T（`58899d9`）**：纯 Rust 零 C 依赖 5 段分片解码与并发传输核心、Android/macOS 薄 `ByteFetcher`、`RuntimeManager.applyUpdate()` 取消竞态修复与 `PluginHost` `opId`（Gemini Carbon 冷审闭环）。
+- [x] **Stage P（`1732390`）**：`wasmi 2.0.6` 零导入沙箱插件运行时 + `amphora-plugin-proto` + `itch.wasm` + Android `WasmPluginBridge` / macOS `MacPluginHost`（Gemini Carbon 3B/6H/3M/1L 冷审 + 三条远端 CI 全绿 + Fable 5.2 复盘）。
+- [x] **E1 无账号 Wasm 商店实验与 Android `:plugin-host` 生产化（`714d3be` / `a5a12ee` / `bdb3203`）**：Stage T 瓶颈修复与 `:sdk` OkHttp 5.3.2 256 KiB JNA 合并、`RunTransferJob` + `PluginWorkRunner`（Y700 20× `am force-stop` 530 文件逐字节一致）、纯 Rust `sevenz-rust2` `.7z` 抽提 + 单文件 Ed25519 `.apkg` + `PrepareLaunch`（44 分支压线满足 `≤ 44`）+ Android `:plugin-host` 双传输（AIDL + Wasm）与 `WasmDownloadService`（Android 16 息屏存活）+ `:app` `.apkg` 信任安装流 + macOS `amphora-cli` 20/20 Swift 6 + Y700 实机 259 MiB 跨息屏安装 / 3.3 s `.7z` 部署 / 6.0 s Vulkan 3D 120 Hz 验证 + Gemini Carbon 6H/5M/2L 冷审闭环。
+
+### 下一主线候选（三选一，待用户拍板，2026-12-20）
+
+阶段 2 扩展已收口，严格遵守「一次只推进 1 个主题」，以下 3 条候选路线待用户拍板后再启动：
+
+1. **候选 1 · Wasm 认证 UI + `itch.apkg`**：在 `:app` / `:plugin-host` 补齐通用 `PromptAuth`（表单 + 二维码）宿主 UI，并将 `core/plugins/itch` 打包为正式 Ed25519 签名 `itch.apkg` 跑通双端应用内认证与安装闭环（同时为后续账号态 Wasm 插件铺路）。
+2. **候选 2 · 极简 macOS 原生 SwiftUI App**：基于已双端验收的 `amphora-core` + `AmphoraKit`（20/20 Swift 6 smoke），先起最小可用 macOS 原生桌面界面（游戏库、运行时/设置管理、`.apkg` 插件与游戏启动）。
+3. **候选 3 · Android 底层运行时性能与稳定性（下方阶段 3 / [Doc 23](23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md)）**：先立基线与推翻条件，推进快赢项、`fsync_wtab` 热路径剖析、重型 3A 内存归因、限时小实验与平台层剩余缺陷清零。
+
+### 阶段 3（对应候选 3）：按 [Doc 23](23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md) 推进底层硬核性能与稳定性
 每项先立基线与推翻条件，再用阶段 1 的准尺子做 ABBA 验收：
 - [ ] **3.1 快赢 + 同步核心**：`FossilizeReplayer.kt:126–129` 精准失效（按 GPU + HAL 构建 + pipeline cache UUID + 池摘要解耦，同步更新仅保护契约意图的单测）+ `FexCacheManager.kt:41–45` 去启动全树 `measureTree()` IO + 关闭 `win32u/vulkan.c:4814–4903` 懒加载递归隐患 + **`fsync_wtab` 热路径量化剖析与分层非空摘要评估**（先测调用频次与空桶率，严守 Dekker 序，合并闭环戴森球 `GameMain.End()` futex 死锁）。
 - [ ] **3.2 重型 3A 生死线**：Turnip / DXVK / vkd3d / FEX 统一内存归因治理（含旗舰大内存机评估 FEX L2 lookup cache）+ Android WSI 每帧额外 `present_done` submit 与 6 张 swapchain 队列深度量化 + 10–20 款真实商业游戏 Y700/FTL 压测 + **真正 16 KB host page 内核实测**。

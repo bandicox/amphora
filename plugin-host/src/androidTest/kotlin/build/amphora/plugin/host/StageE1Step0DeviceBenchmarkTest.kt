@@ -1,4 +1,4 @@
-package build.amphora.sdk.internal.e1
+package build.amphora.plugin.host
 
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -25,8 +25,9 @@ import build.amphora.core.TransferSession
 import build.amphora.core.TransferSource
 import build.amphora.core.TransferStreamSink
 import build.amphora.core.WasmPluginRuntime
-import build.amphora.sdk.internal.engine.OkHttpByteFetcher
-import build.amphora.sdk.internal.plugin.AndroidKeystorePluginVault
+import build.amphora.plugin.host.internal.WasmAndroidKeystoreVault
+import build.amphora.plugin.host.internal.WasmByteFetcher
+import build.amphora.plugin.host.internal.WasmJvmWorkRunner
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -52,7 +53,7 @@ import org.junit.runner.RunWith
  *    on 8 workers (baseline before T-1 fix on Y700 was 347 files/s).
  * 2. **T-2 (OkHttp 5.3.2 + 256 KiB JNA coalescing)**: 32 x 1 MiB chunks streamed over real
  *    loopback TCP in 8 KiB fragments across 8 workers (verifies ~4 JNA crossings/MiB vs old 128).
- * 3. **Real ARM64 `wasmi 2.0.6` + `AndroidKeystorePluginVault`**: Ed25519 manifest install,
+ * 3. **Real ARM64 `wasmi 2.0.6` + `WasmAndroidKeystoreVault`**: Ed25519 manifest install,
  *    hardware AES-256-GCM vault roundtrip, `FuelExhausted` trap, and automatic sandbox recovery.
  */
 @RunWith(AndroidJUnit4::class)
@@ -232,7 +233,7 @@ class StageE1Step0DeviceBenchmarkTest {
             }
 
         val baseUrl = "http://127.0.0.1:${serverSocket.localPort}"
-        val fetcher = OkHttpByteFetcher("AmphoraY700Bench/0.3")
+        val fetcher = WasmByteFetcher("AmphoraY700Bench/0.3")
         val observer =
             object : TransferObserver {
                 override fun onProgress(progress: TransferProgress) {}
@@ -308,8 +309,8 @@ class StageE1Step0DeviceBenchmarkTest {
 
     @Test
     fun wasmiSandboxAndAndroidKeystoreVaultOnArm64() {
-        // 1. Hardware AndroidKeystorePluginVault AES-256-GCM encrypt/decrypt/delete roundtrip on real Y700.
-        val vault = AndroidKeystorePluginVault(File(workDir, "keystore-vault"))
+        // 1. Hardware WasmAndroidKeystoreVault AES-256-GCM encrypt/decrypt/delete roundtrip on real Y700.
+        val vault = WasmAndroidKeystoreVault(File(workDir, "keystore-vault"))
         val scope = "test.device.bench:$TEST_PUBKEY_HEX"
         vault.setSecret(scope, "test_slot", "y700-hardware-secret-value")
         assertEquals("y700-hardware-secret-value", vault.getSecret(scope, "test_slot"))
@@ -349,7 +350,7 @@ class StageE1Step0DeviceBenchmarkTest {
                 http = noopHttp,
                 vault = vault,
                 fetcher = noopFetcher,
-                workRunner = build.amphora.sdk.internal.plugin.JvmPluginWorkRunner(),
+                workRunner = WasmJvmWorkRunner(),
             )
         val cancel = CancelToken()
 

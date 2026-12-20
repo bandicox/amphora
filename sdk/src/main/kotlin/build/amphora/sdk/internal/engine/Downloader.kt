@@ -35,8 +35,7 @@ import okhttp3.Request
 internal class HttpStatusException(val status: Int) : IOException("HTTP $status")
 
 /**
- * Shared OkHttp 5 client and cooperative cancel watcher used by both Stage T
- * [OkHttpByteFetcher] and Stage P/E1 [build.amphora.sdk.internal.plugin.OkHttpPluginHttpClient].
+ * Shared OkHttp 5 client and cooperative cancel watcher used by Stage T [OkHttpByteFetcher].
  *
  * Redirects and connection-failure retries are explicitly disabled at the OkHttp
  * layer so `amphora-core` and our manual redirect validator retain deterministic
