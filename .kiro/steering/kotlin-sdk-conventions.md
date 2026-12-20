@@ -10,7 +10,7 @@ fileMatchPattern: "**/*.kt"
 
 - `:sdk` (`build.amphora.sdk.*`): Engine, container (`PrefixStore`), session lifecycle (`SessionController`), library (`GameLibrary`), logs (`LogStore`), and settings (`SettingsCatalog`, `SettingsRepository`, `EffectiveConfig`).
   - Public API classes use explicit visibility (`public` on API types/members).
-  - All implementation details (process launch, `SessionActivity`, `SessionService`, `SessionAudio`, `SessionGamepad`, `WindowTree`, `SurfaceHost`, `TarReader`, `Downloader`, `WineBoot`) MUST reside in `build.amphora.sdk.internal.*` and be marked `internal`.
+  - All implementation details (process launch, `SessionActivity`, `SessionService`, `SessionAudio`, `SessionGamepad`, `WindowTree`, `SurfaceHost`, `CoreRuntimeBridge`, `Downloader`, `WineBoot`) MUST reside in `build.amphora.sdk.internal.*` and be marked `internal`.
 - `:ui` (`build.amphora.ui.*`): Reusable Compose design system (`Theme`, `Color`, `Type`, `Backdrop`, `Buttons`, `Controls`, `Panel`, `Readout`, `Status`, `GameCover`, `Formats`). Must have zero dependency on `:sdk` or `:app`.
 - `:app` (`build.amphora.*`): Thin Compose shell consuming only `:sdk` public APIs and `:ui` components. Debug-only automation (`app/src/debug/kotlin/build/amphora/debug/RunActivity.kt`) drives the same SDK APIs used by the UI.
 

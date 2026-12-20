@@ -490,7 +490,17 @@ v1.0 的 7 个方法全部由 **in-tree `:plugin-fixture`** 与 **独立仓库 `
   2. 不联网、不读账号、不含任何商店服务器地址或凭据标识；
   3. 格式有公开规范或至少两个独立开源实现；
   4. 具备来自真实数据的金标准测试向量。
-- **跨端插件终局方向（2026-12-19 拍板，取代"永久双载体"假设）**：
-  - **北极星**：单一 Wasm 沙箱插件包（`wasmi` 解释器，单导出函数、零导入、event-in / effect-out Protobuf 字节）、应用内安装、Android 与 macOS 共用同一份；数据面（下载调度、解密/拆封/解压/校验/写盘）常驻 `amphora-core` 原生速度执行，长连接与定时器归宿主、协议状态机归插件。
+- **跨端插件终局方向（2026-12-19 拍板，2026-12-20 生产化更新）**：
+  - **北极星与外部动因**：单一 Ed25519 签名 `.apkg` Wasm 沙箱插件包（`wasmi` 解释器，单导出函数、零导入、event-in / effect-out Protobuf 字节）、应用内安装、Android 与 macOS 共用同一份；数据面（下载调度、解密/拆封/解压/校验/写盘）常驻 `amphora-core` 原生速度执行，长连接与定时器归宿主、协议状态机归插件。Google Android Developer Verification（2026-09 起四国立地、2027 全球铺开，要求所有 GMS 设备站外侧载 APK 均须实名登记包名与签名）进一步提高了独立第三方 APK 插件的分发摩擦，验证了 `.apkg` 路线的长期优势。
+  - **已落地现状（`bdb3203` / `3a36e29`）**：Android `:plugin-host` 已正式成为 **AIDL + `.apkg` Wasm 双传输宿主**（含 `WasmHostAdapters.kt`、`WasmDownloadService` `dataSync` FGS、`CAP_LAUNCH_PREPARE = 32` 与纯 Rust `.7z` 抽提）；`:app` 商店 Tab 支持应用内 `.apkg` 导入与公钥/域名/密钥读取信任确认框；macOS `amphora-cli` 同步支持 `install-bundle` / `prepare-launch`。
   - **浏览器凭据模型（取代 §一.9 与 §二 中"Amphora 技术上无法接触 token"的表述——在线 Steam 模式写 `auth.bin` 实际早已突破该表述）**：① 密钥槽按 `(pluginId, publisherPubKey)` 严格隔离，Android 用 Keystore 加密落盘、macOS 用钥匙串并排除 Wine 加载器；② 联网按插件清单声明的域名白名单逐次校验；③ 标准 OAuth 由宿主代跑，令牌不暴露给插件；④ 宿主代码不解析任何商店消息；⑤ 日志永不记录密钥槽内容与鉴权头。
-  - **迁移与实验门禁**：现有 `amphora-plugin-itch` 与 `depotcore` APK 在 Steam 硬实验 E1 全部 7 条判据通过前保持不动（仅在 APK 路线上修复 `PluginHost` `op_id` 先落盘再调 `startInstall` 的崩溃孤儿 bug），不做"AIDL 换 protobuf"的过渡改造。
+  - **Wasm 体系相对现有 AIDL 插件生态的剩余 4 项硬差距（2026-12-20 盘点）**：
+    1. **宿主通用认证 UI（`PromptAuth`）**：核心与 proto 已支持表单与二维码，但 Android `:app`/`:plugin-host` 与 macOS 尚未接 UI，登录型 `.apkg`（如 `itch.apkg`）暂无法在应用内登录；
+    2. **账号态长连接会话**：proto 已预留 `WsConnect`/`WsSend`/`SetTimer`，但宿主非阻塞长连接驱动器、扫码轮询与账号态 Steam Wasm 插件尚未落地；
+    3. **云存档同步（`CLOUD_SYNC`）**：AIDL 侧 `CloudSaveFileBroker` + 冲突备份全链路已通，Wasm proto 与 `WasmPluginBackend` 尚未接入；
+    4. **完整 `PrepareLaunch` 与媒体扩展**：Wasm 侧 `PrepareLaunchResultEffect` 尚缺注册表写入（`registryEntries`）、独立临时 `sessionDir` 符号链接与 `notifySessionEnded` 退出回调（在线宿主运行期需要），Android `WasmPluginBackend` 当前亦仅取 `cover`（未补 `icon`/`hero`/`logo`）。
+  - **跨来源重映射（Source Rebind）设计约定（2026-12-20 评估，零协议改动）**：
+    - `Game.id`（前缀 `prefixId`、本地存档 `userdata/<prefixId>`、设置、时长、封面）与 `plugin-host/games.json` 的 `ManagedGameRecord` 天然解耦，且各插件的启动注入文件均隔离在各自 `runtimeDir` / 临时 `sessionDir` 内不污染游戏目录；因此支持在 `:plugin-host` + `:app` 直接实现通用来源重绑定（例如将无账号/外部来源托管的游戏重绑到已购正版账号来源享受官方校验与云存档），**无需修改 `:sdk`、`:plugin-api` 或 Wasm Proto**。
+    - 重绑后对同一游戏目录触发 `verify = true`：下载器按官方清单执行 SHA-1 与分块复用校验（完好文件 0 下载、被改/缺损文件覆盖补齐，复用率接近 Windows 客户端校验）。
+    - **落地必须兜底的 3 处边界**：① **存档路径迁移**：Auto-Cloud 游戏保留同一 `prefixId` 即触发 [`19`](19-CLOUD-SYNC-DESIGN.md) 冲突二选一并先备份；`ISteamRemoteStorage`（`root = 0`）游戏在离线模拟目录与在线客户端 `userdata/<steam3Id>/<appId>/remote/` 间切换时需显式迁移/校验；② **清单外多余文件**：校验完成后向用户列出不在官方清单中的额外文件（尤其高亮额外 `.dll`/`.ini`）供可选清理，避免残留文件干扰正版启动；③ **目录归属**：应用私有 `files/amphora/games/` 同分区下支持毫秒级零拷贝切换；外部 `/sdcard/` 目录须明确区分“原地托管（卸载仅解绑）”与“迁入私有目录后再校验”。
+  - **迁移与实验门禁**：现有 `amphora-plugin-itch` 与 `depotcore` APK 在账号态 E1 全部判据通过前保持不动（`PluginHost` `opId` 事前持久化已于 Stage T 补齐），不做"AIDL 换 protobuf"的过渡改造。

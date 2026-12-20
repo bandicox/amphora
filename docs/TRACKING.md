@@ -1,6 +1,6 @@
 # 进度
 
-> 只记当前活跃基线、近期里程碑与可复现证据；架构决策与理由见 [`research/12-REWRITE-DESIGN.md`](research/12-REWRITE-DESIGN.md)，待办队列见 [`research/21-AUDIT-AND-PENDING-TRACKER.md`](research/21-AUDIT-AND-PENDING-TRACKER.md)。  
+> 只记当前活跃基线、近期里程碑与可复现证据；稳定心智模型与文档索引见 [`README.md`](README.md)，架构决策与理由见 [`research/12-REWRITE-DESIGN.md`](research/12-REWRITE-DESIGN.md)，待办队列见 [`research/21-AUDIT-AND-PENDING-TRACKER.md`](research/21-AUDIT-AND-PENDING-TRACKER.md)。  
 > **`M0–m3.35`（2026-11-08 至 2026-12-16）全部早期里程碑、补丁清单与 FTL / UI 历史记录已归档至 [`archive/TRACKING-M0-M3.35.md`](archive/TRACKING-M0-M3.35.md)。**
 
 ## 当前基线（2026-12-20）
@@ -43,10 +43,11 @@
 - **主力设备 Y700 `HA262AAH`（Adreno 830 / Android 16）**：当前运行纯净 CI `2026.12-m3.38`，最新 `tools/device/smoke.sh` **9/9 PASS（27 s）**；已完成 `.apkg` 应用内安装、9/9 封面缓存、259 MiB 息屏 FGS 下载（179.5 s）、20× `am force-stop` 530 文件逐字节一致性、3.3 s `.7z` 冷态运行期部署与 6.0 s Vulkan 3D 120 Hz / 8.33 ms 端到端验收。
 - **双端与云端 CI 基线**：Rust `amphora-core`（含 `wasmi` + `sevenz-rust2` 0 C 依赖）、Swift 6 `macos/smoke.sh` **20/20 PASS**、Android 全量门禁 + `:sdk` / `:plugin-api` 零漂移 + 16 KB 对齐、云端 `device-smoke` **44/44** 均已验证；历史多厂商 FTL 矩阵（Galaxy S25 Ultra / S24 / S24 Exynos / S23 / Tab S8 Ultra / Pixel 9 / Pixel 11 / 小米 14 / razr+）见归档。
 - **待决与已知未闭环项（精简）**：
-  1. **Wasm 账号态在线流与宿主认证 UI**：当前仅完成无账号 Wasm 商店实验；表单/二维码 `PromptAuth` 宿主 UI、账号态长连接会话（扫码/心跳/断网恢复）与 `depotcore` 同游戏吞吐 A/B 延后至下一主线拍板。
-  2. **平台层遗留缺陷队列**：`B3.2`（前缀恢复与 `resolveExeRewrite`）、`B3.3`（`SIGSTOP` 先 `SIGCONT` 与诊断脱敏）、`B3.4`（`CloudSaveFileBroker` / `SandboxPath` / JDK 21 workflow）、`B4.1`（`depotcore` 跨任务死锁）与 `B2.4–B2.5`（macOS 2 项 Wine 补丁），详见 [`21`](research/21-AUDIT-AND-PENDING-TRACKER.md)。
-  3. **Android 底层性能深水区**：`FossilizeReplayer` 精准失效、`FexCacheManager` 去全树扫描、`fsync_wtab` 热路径剖析与 3A 内存归因（见 [`23`](research/23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md)）。
-  4. **本地外设待补测**：实体蓝牙/USB 手柄与真实触摸软键盘拼音输入。
+  1. **Wasm 插件能力补齐与传输提速**：`PromptAuth`（表单/二维码）宿主 UI、通用来源重映射（`rebind`）、账号态在线流与 `CLOUD_SYNC` 待下一主线拍板；另实测 179.5 s / 259 MiB（`1.46 MiB/s`）瓶颈在慢 CDN 选源与 6 并发，已在 [`21`](research/21-AUDIT-AND-PENDING-TRACKER.md) 排入 `TransferSession` EWMA 自适应选源 + `10–12` 并发（不放开明文 HTTP，暂不做宿主 TLS 分片）。
+  2. **已源码核实的跨端 Wine ARM64EC 缺陷**：`KiUserExceptionDispatcher` `0x1a0` 偏移错位（`aurora-steam-native#25`，`wine-arm64ec` 与 macOS `wine-12.0-rc2` 均命中）与 `TerminateThread` 杀持 `fd_cache_mutex` 线程退出死锁（`#30`），已归入 [`21`](research/21-AUDIT-AND-PENDING-TRACKER.md) §三 A。
+  3. **平台层遗留缺陷队列**：`B3.2`（前缀恢复与 `resolveExeRewrite`）、`B3.3`（`SIGSTOP` 先 `SIGCONT` 与诊断脱敏）、`B3.4`（`CloudSaveFileBroker` / `SandboxPath` / JDK 21 workflow）、`B4.1`（`depotcore` 跨任务死锁）与 `B2.4–B2.5`（macOS 2 项 Wine 补丁），详见 [`21`](research/21-AUDIT-AND-PENDING-TRACKER.md)。
+  4. **Android 底层性能深水区**：`FossilizeReplayer` 精准失效、`FexCacheManager` 去全树扫描、`fsync_wtab` 热路径剖析与 3A 内存归因（见 [`23`](research/23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md)）。
+  5. **本地外设待补测**：实体蓝牙/USB 手柄与真实触摸软键盘拼音输入。
 
 ## 下一步候选主线（待用户拍板）
 

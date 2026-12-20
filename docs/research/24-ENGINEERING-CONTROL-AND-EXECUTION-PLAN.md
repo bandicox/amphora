@@ -70,7 +70,7 @@ Amphora 当前最大的风险，**不是代码量超过人脑阅读上限，而�
    - ② 改变了哪条契约 / 数据流 / 状态所有权？
    - ③ 引入了什么新的静默失败模式？
    - ④ 一个月后若路线证伪，如何干净删除？
-3. **双模型独立反证（不共享错误前提）**：模型 A 定位并实现；模型 B **只看症状、基线与复现条件（不喂 A 的根因结论）** 独立审计或设计反例；创始人按证据裁决。
+3. **双模型独立反证与分级评审节奏（2026-12-20 拍板）**：模型 A 定位并实现；模型 B **只看症状、基线与复现条件（不喂 A 的根因结论）** 独立审计或设计反例；创始人按证据裁决。日常阶段交付与代码冷审优先用 **Gemini Carbon (High)**；仅在重大架构拐点、多路线取舍或没有充分把握时再拉 **Fable 5.2**，避免高频重型评审拖慢节奏。
 4. **验收前 3 分钟「预测-验证」**：重大 PR 验收前，创始人先写「预期变什么 / 绝不能变什么 / 失败从哪看」。结果符合预测且证据扎实就不必逐行读代码；**一旦预测落空，立刻深挖——掌控力长在预测落空的瞬间**。
 5. **合并前 6 行 PR 结案摘要**：`WHY / BOUNDARY / CHANGE / PROOF / LIMIT / REMOVE`（性能改动追加 `FALSIFY`）。
 
@@ -81,11 +81,12 @@ Amphora 当前最大的风险，**不是代码量超过人脑阅读上限，而�
   - *运行行为（先可靠再阻断）*：`crash32`、`fsyncstress`、实际出画、插件跨仓 TCK；
   - *性能判断（固定基线 + 配对重复性）*：TTFF、P99、长帧、功耗（ABBA 仅用于声明性能改善或高风险热路径，判据看配对差异、噪声与长帧，不迷信单轮最快值）。
 - **多 Agent 并发红线**：限制同时改变同一核心假设的写者数量——核心架构迁移同一契约只允许 1 个主实现、Y700 真机同一时间只允许 1 个实验控制者；调研、反证、单测与独立 worktree UI 可并行。
-- **文档按生命周期管理**：
-  - `ACTIVE`（随代码保持准确）：`AGENTS.md`、`12`（决策基线）、`13`（设置契约）、`17`（插件协议）、`21`（唯一可执行任务队列）、`24`（本文）；
+- **文档按生命周期管理**（总览表见 [`docs/README.md`](../README.md)）：
+  - `ACTIVE`（随代码保持准确）：`AGENTS.md`、`docs/README.md`、`12`（决策基线）、`13`（设置契约）、`17`（插件协议）、`21`（唯一可执行任务队列）、`24`（本文）、`25`（E1 契约与实测）；
   - `PLAYBOOK`：`22`（macOS SIP/AMFI 手册）；
+  - `DESIGN OPTION`：`26`（Google Play 合规分发备档，当前未启用）；
   - `REFERENCE / AUDIT / HYPOTHESIS`（冻结快照，标明 SHA，不强求常新）：`14–16`、`18–20`、`23`；
-  - `TRACKING.md`：历史 200 KB 按里程碑归档，首页只保留机械生成基线 + 当前唯一主任务 + 最多 5 项关键问题。
+  - `TRACKING.md`：历史 200 KB 已归档至 `docs/archive/TRACKING-M0-M3.35.md`，首页只保留当前活跃基线、近期里程碑与最多 5 项关键问题。
 
 ---
 
@@ -108,9 +109,9 @@ Amphora 当前最大的风险，**不是代码量超过人脑阅读上限，而�
   - 已抽取共享模块 `tools/device/frame_pacing.py` 供 `tools/device/profile.sh`（0.5s 周期重叠采样突破 128 帧窗口 + 环形缓冲断点识别 + `ready -> shown` + `50/100/500 ms` 卡顿计数与时间戳）与 `tools/mcp/amphora_mcp.py` 共用；
   - 用同一份 `tools/device/frame_pacing_golden.json` 黄金测试向量在 Python（`test_frame_pacing.py`）与 Kotlin（`FramePacingTrackerTest.kt`）双端锁死数值一致；
   - `TRACKING.md` 首页瘦身与 `M0–m3.35` 归档（[`docs/archive/TRACKING-M0-M3.35.md`](../archive/TRACKING-M0-M3.35.md)）已于 2026-12-20 完成；其余 Run Record JSON 落盘按需延后，不阻塞主线。
-- [ ] **1.3 轻导航与跨仓插件契约闭环**（按需延后，暂不阻塞主线）
-  - 在 `docs/` 收口 1 页不写动态数字的稳定入口（3 张稳定图 + D1–D21 索引 + `research/` 生命周期表）；
-  - 补全插件协议变动时的跨仓消费者构建校验（`amphora-plugin-itch` / `depotcore` 覆盖 `amphora.pluginApiVersion` 编译验证）。
+- [ ] **1.3 轻导航与跨仓插件契约闭环**（轻导航已完成，跨仓构建校验按需延后）
+  - [x] 已在 [`docs/README.md`](../README.md) 收口 1 页不写动态数字的稳定入口（3 张稳定图 + D1–D21 索引 + `research/` 12–26 生命周期表）；
+  - [ ] 补全插件协议变动时的跨仓消费者构建校验（`amphora-plugin-itch` / `depotcore` 覆盖 `amphora.pluginApiVersion` 编译验证）。
 
 ### 阶段 2：主线 1 — 用 `amphora-core` S1 做实战掌控训练（**已完成，2026-12-20**）
 - [x] 推进 `21` 定义的 **S1（运行时通道与安装）**：统一无 `format` 跨端 `amphora-runtime.json`（D21：必填 `target` + 统一常规文件计数）+ `amphora-cache` `/v1/runtime/<target>/p<N>` 签名通道（含 `expiresAt`、`amphora-channel-v1` 域前缀与每周两次自动续签）+ 严格 Ed25519 + Sans-I/O OTA 检查 + 内容绑定 `DownloadTicket` + 单 FD 流式校验复算解压、原子切换、N-1 回滚与 `recover()`。
@@ -125,7 +126,7 @@ Amphora 当前最大的风险，**不是代码量超过人脑阅读上限，而�
 
 ### 下一主线候选（三选一，待用户拍板，2026-12-20）
 
-阶段 2 扩展已收口，严格遵守「一次只推进 1 个主题」，以下 3 条候选路线待用户拍板后再启动：
+阶段 2 扩展已收口，严格遵守「一次只推进 1 个主题」，以下 3 条候选路线待用户拍板后再启动（另有两个跨主线高回报小项已排入 [`21`](21-AUDIT-AND-PENDING-TRACKER.md) 可随对应主线顺手闭环：**① 下载传输 `TransferSession` EWMA 自适应 + `10–12` 并发；② 2 项已核实的双端 Wine ARM64EC 正确性 Bug `#25`/`#30`**）：
 
 1. **候选 1 · Wasm 认证 UI + `itch.apkg`**：在 `:app` / `:plugin-host` 补齐通用 `PromptAuth`（表单 + 二维码）宿主 UI，并将 `core/plugins/itch` 打包为正式 Ed25519 签名 `itch.apkg` 跑通双端应用内认证与安装闭环（同时为后续账号态 Wasm 插件铺路）。
 2. **候选 2 · 极简 macOS 原生 SwiftUI App**：基于已双端验收的 `amphora-core` + `AmphoraKit`（20/20 Swift 6 smoke），先起最小可用 macOS 原生桌面界面（游戏库、运行时/设置管理、`.apkg` 插件与游戏启动）。

@@ -23,9 +23,10 @@
   - **第 0 步（`714d3be`）**：[`25`](25-E1-STEAM-EXPERIMENT-CONTRACT.md) 冻结契约与限额、Stage T T-1..T-4 瓶颈修复（Y700 小文件 `3,651–3,898 files/s` 提升 10.5–11.2×；OkHttp 5.3.2 + 256 KiB JNA 合并 `194.8 MiB/s`、JNA `write` 降 32×）。
   - **并发传输与强杀收敛（`a5a12ee`）**：`RunTransferJob` 接入共核 + 双宿主 `PluginWorkRunner`、禁止头黑名单、大小写不敏感已提交路径收敛、稀疏/零分片处理、4 MiB / 2 s checkpoint 刷盘；Y700 实机 **20× `am force-stop`** 强杀重启续传收敛 + **530 文件逐字节一致性**通过，`smoke.sh` **9/9（28 s）**。
   - **`.apkg` 运行时、`.7z`、`PrepareLaunch` 与 Android FGS（`bdb3203`）**：纯 Rust `sevenz-rust2`（0.28.0，0 C 依赖）`.7z` 安全解压；单文件 Ed25519 `.apkg` 包 `inspect`/`install`；`CAP_LAUNCH_PREPARE = 32` + `PrepareLaunch`（proto 合计 **21 事件 + 23 效果 = 44**，压线满足 `≤ 44`）、PE + AnyCPU `.NET` 架构探测、受保护启动 env 过滤、`fetch_allowed_url`；Android `:plugin-host` 落地 **AIDL + Wasm 双传输**（`:sdk` / `:plugin-api` / `:sample` 零漂移，APK 0 `.wasm`）+ `WasmDownloadService`（`dataSync` FGS 保障 Android 16 息屏存活）；`:app` 商店 Tab 新增 `.apkg` 选择器与 Ed25519 公钥/域名/密钥读取确认框；macOS `amphora-cli` 补齐 `install-bundle` / `prepare-launch`（**20/20 Swift 6 PASS**）；Y700 实机装入 **214 KB `.apkg`** → **9/9** 封面缓存 → 跨息屏 **179.5 s** 安装 **259 MiB** 游戏 → **3.3 s** 冷态 `.7z` 离线运行期归档部署 → **6.0 s** 进 Vulkan 3D **120 Hz / 8.33 ms**，`smoke.sh` **9/9（27 s）**。
-- [ ] **Wasm 认证 UI（表单 / 二维码 `PromptAuth`）+ `itch.apkg` 与账号态在线流**：归入下一主线三选一候选（见 [`24`](24-ENGINEERING-CONTROL-AND-EXECUTION-PLAN.md) 与 [`25`](25-E1-STEAM-EXPERIMENT-CONTRACT.md)），待用户拍板后再启动。
+- [ ] **下载传输按速自适应提速（高回报跨端小项，2026-12-20 实测收敛）**：`amphora-core::transfer` `TransferSession` 补 ~50 行极简 EWMA 吞吐自适应选源（仅用 `>= 64 KiB` 分片更新实测吞吐，快源自动吃满、慢源降权、`403`/报错冷却跳过），并将 `:plugin-host` `PluginHost.kt` `WASM_INSTALL_WORKERS` 从 `6` 提至 `10–12`（实测 `1.46 MiB/s` 瓶颈系死磕慢节点 + 低并发，明文 HTTP 实测收益小不放开）。
+- [ ] **Wasm 生态补齐与来源重映射（待下一主线拍板）**：① `:app`/`:plugin-host` 通用 `PromptAuth`（表单 + 二维码）认证 UI 与正式签名 `itch.apkg`；② `WasmPluginBackend` 补齐非封面图（`icon`/`hero`/`logo`）；③ `:plugin-host` + `:app` 通用来源重映射（`ManagedGameRecord` `rebind` + SHA-1/chunk `verify = true` 刷齐正版 + 清单外额外文件可选清理 + Auto-Cloud/`ISteamRemoteStorage` 存档路径迁移，见 [`17`](17-PLUGIN-ARCHITECTURE.md) §八）；④ 延后的账号态在线流（WebSocket/Timer + 扫码/心跳）、`CLOUD_SYNC` 与完整 `PrepareLaunch`（注册表/临时 `sessionDir`/退出回调，见 [`25`](25-E1-STEAM-EXPERIMENT-CONTRACT.md)）。
 - [ ] **S3+ · 注册表、存档、启动意图**：`WineRegistry`、`GameBackup` v2（处理 Android SAF 不可 seek 流、「wineserver 已停」前置凭证）、规范化启动意图（core 只产出跨端共享的 `ResolvedLaunch`）。
-- [ ] **macOS 发布前门槛（铺开 SwiftUI 前）**：`AmphoraKit` CLI 跑稳商业游戏后再开工 SwiftUI；对外分发前再开通付费 Apple 账号完成 Developer ID 签名公证（开发期保持 `amfi-allow` + 正式内层 `.app` 布局）。
+- [ ] **macOS 发布前门槛（铺开 SwiftUI 前）**：`AmphoraKit` CLI 跑稳商业游戏后再开工 SwiftUI；对外分发前再开通付费 Apple 账号（$99/年）完成正式 Provisioning Profile（4K 页 + 硬件 TSO）与 Developer ID 签名公证（开发期保持 `amfi-allow` + 正式内层 `.app` 布局）。
 
 ---
 
@@ -79,9 +80,12 @@ B4.1 留在平台层，优先；B4.2 保留但优先级较低。
 ## 三、已记录的中期技术债与功能 Backlog（按序推进）
 
 ### A. 底层与安全补漏（排在 Batch 1–4 之后）
+- [ ] **Wine ARM64EC `KiUserExceptionDispatcher` 异常帧偏移错位 `0x1a0` 字节（`aurora-steam-native#25`，双端已源码核实）**：`wine-arm64ec/dlls/ntdll/signal_x86_64.c:86` 的 `EXP+#KiUserExceptionDispatcher` 仍写 `0x30+0x3b0+0x4d0(%rsp)`，而 `signal_arm64ec.c:1445–1448` 已扩至 `0x670`（macOS `wine-12.0-rc2` 同样命中），会破坏 hook 异常分发器的商业游戏保护壳。
+- [ ] **Wine `TerminateThread` / `wineserver` 断连杀持锁线程导致退出永久死锁（`aurora-steam-native#30`，双端已源码核实）**：`dlls/ntdll/unix/server.c`（`wine-arm64ec` 行 `242/271/988/1043` 与 macOS `wine-12.0-rc2`）直接 `abort_thread(0)`，若目标线程正持 `fd_cache_mutex` 处于 `NtClose` 不可中断区则永久锁死。
 - [ ] `wine-arm64ec/dlls/wineandroid.drv/device.c:1504`：自然退出 `_exit(0)` 导致 `killProcessGroup` 抢杀 `wineserver` 注册表落盘竞态的底座根修。
 - [ ] `llvm-mingw 20260721`（LLVM 22.1.8）：核查 ARM64EC 变参 exit-thunk 缺陷（`llvm#208453`）影响面。
 - [ ] `wine-arm64ec` 遗留缺陷：`win32u/vulkan.c:4903` 非 `STATUS_NOT_IMPLEMENTED` 失败无限递归爆栈、`WS_EX_LAYERED` 锁竞争（`196c273026`）、清理泄漏至通用层的 Android 假定。
+- [ ] **通用架构小债（来源：[`26`](26-GOOGLE-PLAY-DISTRIBUTION-FEASIBILITY.md) 红队审校，对 GitHub 直装版亦有益）**：① `PrefixTemplates.kt:54-55` `runtimeStamp()` 从 `wine.inf` `mtime` 改用 `amphora-runtime.json` 版本/哈希；② 评估 `DocumentsProvider` 暴露 `files/games/`（免全盘权限且保 0 双倍拷贝全速 POSIX）；③ 中长期评估清理 `amphora-engine/scripts/runtime.sh` 的 LGPLv3 `gmp`/`nettle`/`gnutls` 与 `.so.8`/`.so.6` 后缀（切换 BoringSSL/OpenSSL）。
 - [ ] `depotcore` N3：`auth.bin` 改为 `ParcelFileDescriptor`/`memfd` 零落盘（见 `18-CORE-CODE-AUDIT.md`）。
 - [ ] 戴森球计划「继续游戏」`GameMain.End()` `futex` 死锁 A/B（不切虚拟手柄 / 关 `WINEFSYNC`）。
 
@@ -97,8 +101,9 @@ B4.1 留在平台层，优先；B4.2 保留但优先级较低。
 
 ### C. macOS CLI 商业游戏达标缺口（进入 SwiftUI 阶段前）
 - [ ] 真实重度商业 Steam 游戏（UE5/DX11/DX12）与 32 位离线启动加载器在 `MAP_JIT`/FEX 下端到端验证。
-- [ ] 图形：`keyedmutex64`（KosmicKrisp `VK_KHR_external_memory_fd`）、Mullion D3D11 Tessellation `exit=5`、动态 `LoadLibrary("d3d12.dll")` 路由、是否跟进 `vkd3d-proton + KosmicKrisp`、~50% VRAM 上限、云端 Fossilize `.foz` 跨进程 Metal Pipeline Archive 命中。
-- [ ] FEX / Wine 12 macOS：`FEX_DISKCACHE` 容量淘汰、`MAP_JIT`/SMC race/64 KB segmented commit、`winebus.sys` 手柄震动、`winemac.drv` CrossOver 体验补丁、`winecoreaudio` 蓝牙保护、VideoToolbox 过场硬解验证。
+- [ ] 图形与着色器缓存：`keyedmutex64`（KosmicKrisp `VK_KHR_external_memory_fd`）、Mullion D3D11 Tessellation `exit=5`、动态 `LoadLibrary("d3d12.dll")` 路由、是否跟进 `vkd3d-proton + KosmicKrisp`、~50% VRAM 上限、云端 Fossilize `.foz` 跨进程 Metal Pipeline Archive 命中，以及补齐 **DXMT / Mullion 的 Metal `MTLBinaryArchive` / PSO 缓存**（Fossilize 仅覆盖 KosmicKrisp）。
+- [ ] FEX ARM64EC 后半程优化（参考 Aurora 实测）：高频纯叶子直调 + 硬件 RAS 平衡（`fex#85/#91/#97`）、Apple Silicon 128 B 缓存行对齐消除锁争用与非可执行内存绕锁（`#96/#111`）、L3 NoFP 快路径（`#99`）、CodeBuffer 满后换代停顿修复（`#110`，646 ms → 8 ms）、`SuspendAllThreads` 退出死锁（`#90`）、保住 Unity/.NET 硬件 TSO（`#82`）、L1 统计去 `steady_clock`（`#35`），以及 `FEX_DISKCACHE` 容量淘汰、`MAP_JIT`/SMC race/64 KB segmented commit。
+- [ ] Wine 12 macOS 热路径与外设：先在 `xnu_probe.c` 实测 `cntvct_el0` 再评估用户态 QPC、`__wine_syscall_dispatcher` 懒保存 FP/NEON、seqlock 缓存 `RtlLookupFunctionEntry`/`NtQueryVirtualMemory`、`0004-darwin-inproc-sync` 128 B 槽位对齐防伪共享；`winebus.sys` 手柄震动、`winecoreaudio` 蓝牙保护、VideoToolbox 过场硬解验证。（**注**：`winemac.drv` 经 `crossover-sources-26.3.0` 源码 diff 已确认非阻塞项——基线 `wine-12.0-rc2` 的底层窗口/`cocoa_gcmouse`/IME 反而更新一代，仅按需挑“权限弹窗退出独占全屏”与个别焦点小修。）
 - [ ] 跨平台前置：`fixes/` 分平台过滤（`target/os/arch/driver`）、着色器池容量扩容、`GameLibrary` 4 层 ID。（`amphora-cache` 分 `target` 签名通道 → 并入 core S1；绑定选型 → core S0 已定 UniFFI+JNA。）
 
 ### C2. 平台层架构 backlog（未排期）
@@ -112,9 +117,12 @@ B4.1 留在平台层，优先；B4.2 保留但优先级较低。
 
 ## 四、明确延后 / 暂不做（现阶段不投入）
 
-- **Google Play 上架**：不上 Play（直接分发，保持 runtime 独立 OTA 更新自由）。
+- **Google Play 上架**：当前保持直接分发与 runtime 独立 OTA 自由；已完成 Carbon 红队审校的 `play` flavor 蓝图与 15% 纯赞助方案归档在 [`26-GOOGLE-PLAY-DISTRIBUTION-FEASIBILITY.md`](26-GOOGLE-PLAY-DISTRIBUTION-FEASIBILITY.md)，未来需要入口时再启动。
 - **Linux 桌面产品与独立 Linux 宿主库**：暂不做（复杂度与市场暂不划算；`core/` 纯 Rust 单测仍跑 Linux CI）。
-- **macOS 原生 SwiftUI App 与付费 Apple 账号正式签名公证**：等 `AmphoraKit` CLI 跑稳商业游戏后再起 SwiftUI；已确认 `com.apple.developer.cross-architecture-support` 为付费账号后台自助勾选，对外发布前再开通（开发期沿用 `amfi-allow` + 正式内层 `.app` 布局）。
+- **macOS 原生 SwiftUI App 与付费 Apple 账号正式签名公证**：等 `AmphoraKit` CLI 跑稳商业游戏后再起 SwiftUI；已确认满血 4K 页 + 硬件 TSO 公开发布需 $99/年付费账号正式 Provisioning Profile（`com.apple.developer.cross-architecture-support` 后台自助勾选），对外发布前再开通（开发期沿用 `amfi-allow` + 正式内层 `.app` 布局）。
+- **宿主侧 TLS `ClientHello` Socket 分片 / macOS loopback 代理**：先不提前堆复杂网络绕过；下载提速优先靠 `TransferSession` EWMA + 10–12 并发，未来若做纯国内无代理优化先拿无代理手机流量真机实测真实卡点再对症补。
+- **Android 编译器级完整 Vulkan-on-Vulkan 翻译器**：`wrapper-bionic` 仅守甜点区兼容，不硬冲 MoltenVK/KosmicKrisp 式完整编译器翻译器（单人维护半个闭源驱动的 ROI 陷阱）；闭源 Mali 驱动微调与 PanVK Tier 2 放开继续按上游修复触发。
+- **`Zagrios/Obelisk`（GPL-3.0，XNU 上 Linux syscall 翻译跑 ARM64 Proton）**：因协议限制暂未拆解源码，仅留作 Darwin Wine 路线遇到不可逾越天花板时的第三备选参照。
 - Android + macOS Wine 统一收敛到 Valve Proton 12（待 ~2027-04 上游发布）。
 - 实体 Mac mini 自托管 GPU 冒烟机（暂由 M4 Pro 手测 + `xcode-27` CI 承担）。
-- 跨进程 `MediaCodec` 硬解桥接、PanVK Tier 2 放开、闭源 Mali 驱动继续微调（按真实瓶颈或上游修复触发）。
+- 跨进程 `MediaCodec` 硬解桥接（按真实瓶颈触发）。

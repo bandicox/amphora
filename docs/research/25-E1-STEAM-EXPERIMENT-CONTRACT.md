@@ -110,5 +110,8 @@
 - **Android 生产化与 Y700 端到端实测（`bdb3203`）**：
   - `:plugin-host` 落地 **AIDL + Wasm 双传输** 与 `WasmDownloadService`（`dataSync` 前台服务，保障 Android 16 息屏下载存活）；`:app` 商店 Tab 落地 `.apkg` 选择器与 Ed25519 公钥 / 网络域名 / 密钥读取确认弹窗；`fetch_allowed_url` 统一走 `allowed_domains` 校验；
   - **Y700 `HA262AAH` 全链路实测（私有 E1 无账号 Wasm 商店插件）**：应用内安装 **214 KB `.apkg`** → 封面 **9/9** 缓存命中 → 经 FGS **跨息屏 179.5 s 完整安装 259 MiB 真实游戏** → 首次启动 **3.3 s** 完成冷态 `.7z` 离线启动运行期归档部署（`PrepareLaunch` + PE/AnyCPU `.NET` 探测 + 受保护 env 过滤）→ **6.0 s** 进入 Vulkan 3D 画面，稳跑 **120 Hz / 8.33 ms** 帧步调；`tools/device/smoke.sh` **9/9 PASS（27 s）**。
+- **下载吞吐诊断与后续收敛（2026-12-20）**：
+  - 针对上述 259 MiB 耗时 179.5 s（均速 `1.46 MiB/s`）做真机逐节点探测，确认瓶颈不在本地写盘或 Wasm 解释器，而在 **单区域慢 CDN 选源（实测 `0.55–0.76 MiB/s`）+ 无运行时按速降权 + 默认 `WASM_INSTALL_WORKERS = 6` 偏低**；同步验证放开明文 HTTP 收益很小（不放开），亦暂不在宿主引入 TLS `ClientHello` Socket 分片。
+  - 已将 ~50 行 `TransferSession` **EWMA 吞吐自适应选源**与 `WASM_INSTALL_WORKERS` 提至 `10–12` 记入 [`21`](21-AUDIT-AND-PENDING-TRACKER.md)，作为启动正式判据 #1（与 `depotcore` 交替吞吐 A/B）前的直接前置项。
 - **明确延后项（归入下一主线三选一决策）**：
   - 账号态在线 Steam 协议流（WebSocket 扫码登录、10 分钟心跳、断网恢复、判据 #7 账号录制回放）、宿主通用 Wasm 认证 UI（`PromptAuth` 表单/二维码）、以及与 `depotcore` 同游戏 3 轮交替吞吐对比（判据 #1）暂不继续投入，待用户拍板下一主线后再决定是否启动。
