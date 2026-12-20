@@ -11,9 +11,11 @@ import build.amphora.core.TransferProgress
 import build.amphora.core.TransferSource
 import build.amphora.core.WasmInstallRequest
 import build.amphora.core.WasmPluginRuntime
+import build.amphora.core.replayPluginTranscript
 import build.amphora.sdk.internal.engine.OkHttpByteFetcher
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -65,7 +67,12 @@ internal class WasmPluginDebugActivity : Activity() {
                                 count = ops.size,
                             )
                         }
+                        "list_games" -> runCatalogQuery(runtime, vault, mode, extras)
+                        "search_games" -> runCatalogQuery(runtime, vault, mode, extras)
+                        "feed_games" -> runCatalogQuery(runtime, vault, mode, extras)
+                        "get_game" -> runGetGame(runtime, vault, extras)
                         "install_game" -> runInstallGame(runtime, vault, dataDir, extras)
+                        "replay" -> runReplay(extras)
                         else -> DebugResult(ok = false, mode = mode, error = "unknown mode '$mode'")
                     }
                 }.getOrElse { err ->
@@ -125,6 +132,109 @@ internal class WasmPluginDebugActivity : Activity() {
         )
     }
 
+    private fun runCatalogQuery(
+        runtime: WasmPluginRuntime,
+        vault: AndroidKeystorePluginVault,
+        mode: String,
+        extras: Bundle?,
+    ): DebugResult {
+        val args = requireNotNull(extras) { "missing intent extras" }
+        val pluginId = requireNotNull(args.getString(EXTRA_PLUGIN_ID)) { "missing plugin_id" }
+        val locale = args.getString(EXTRA_LOCALE)?.takeIf { it.isNotBlank() } ?: "en-US"
+        val apiBaseOverride = args.getString(EXTRA_API_BASE_OVERRIDE)?.takeIf { it.isNotBlank() }
+        val pageSize = args.getInt(EXTRA_PAGE_SIZE, 20).coerceIn(1, 50).toUInt()
+        val pageToken = args.getString(EXTRA_PAGE_TOKEN)?.takeIf { it.isNotBlank() }
+        val http = OkHttpPluginHttpClient()
+        val fetcher = OkHttpByteFetcher("AmphoraDebugRunner/0.3")
+        val session =
+            runtime.openSession(
+                config =
+                PluginSessionConfig(
+                    pluginId = pluginId,
+                    locale = locale,
+                    apiBaseOverride = apiBaseOverride,
+                    recordTranscript = false,
+                ),
+                http = http,
+                vault = vault,
+                fetcher = fetcher,
+                workRunner = JvmPluginWorkRunner(),
+            )
+        val t0 = System.nanoTime()
+        val page =
+            when (mode) {
+                "list_games" -> session.listGames(pageToken, pageSize, CancelToken())
+                "search_games" -> {
+                    val query = requireNotNull(args.getString(EXTRA_QUERY)) { "missing query" }
+                    session.searchGames(query, pageToken, pageSize, CancelToken())
+                }
+                "feed_games" -> {
+                    val feedId = requireNotNull(args.getString(EXTRA_FEED_ID)) { "missing feed_id" }
+                    session.listFeedGames(feedId, pageToken, pageSize, CancelToken())
+                }
+                else -> error("unexpected catalog mode $mode")
+            }
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        val stats = session.stats()
+        val sample = page.games.take(5).joinToString(",") { "${it.sourceGameId}:${it.title}" }
+        return DebugResult(
+            ok = true,
+            mode = mode,
+            detail = "elapsed_ms=$elapsedMs calls=${stats.calls} fuel=${stats.totalFuelUsed} " +
+                "next=${page.nextPageToken ?: "-"} sample=[$sample]",
+            count = page.games.size,
+        )
+    }
+
+    private fun runGetGame(
+        runtime: WasmPluginRuntime,
+        vault: AndroidKeystorePluginVault,
+        extras: Bundle?,
+    ): DebugResult {
+        val args = requireNotNull(extras) { "missing intent extras" }
+        val pluginId = requireNotNull(args.getString(EXTRA_PLUGIN_ID)) { "missing plugin_id" }
+        val gameId = requireNotNull(args.getString(EXTRA_GAME_ID)) { "missing game_id" }
+        val locale = args.getString(EXTRA_LOCALE)?.takeIf { it.isNotBlank() } ?: "en-US"
+        val apiBaseOverride = args.getString(EXTRA_API_BASE_OVERRIDE)?.takeIf { it.isNotBlank() }
+        val http = OkHttpPluginHttpClient()
+        val fetcher = OkHttpByteFetcher("AmphoraDebugRunner/0.3")
+        val session =
+            runtime.openSession(
+                config =
+                PluginSessionConfig(
+                    pluginId = pluginId,
+                    locale = locale,
+                    apiBaseOverride = apiBaseOverride,
+                    recordTranscript = false,
+                ),
+                http = http,
+                vault = vault,
+                fetcher = fetcher,
+                workRunner = JvmPluginWorkRunner(),
+            )
+        val t0 = System.nanoTime()
+        val game = session.getGame(gameId, CancelToken())
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        val stats = session.stats()
+        return if (game == null) {
+            DebugResult(
+                ok = true,
+                mode = "get_game",
+                detail = "found=false elapsed_ms=$elapsedMs calls=${stats.calls} fuel=${stats.totalFuelUsed}",
+                count = 0,
+            )
+        } else {
+            DebugResult(
+                ok = true,
+                mode = "get_game",
+                detail = "found=true id=${game.sourceGameId} title=${game.title} size=${game.sizeBytes} " +
+                    "variants=${game.variants.size} unsupported=${game.unsupportedReason ?: "-"} " +
+                    "elapsed_ms=$elapsedMs calls=${stats.calls} fuel=${stats.totalFuelUsed}",
+                count = game.variants.size,
+            )
+        }
+    }
+
     private fun runInstallGame(
         runtime: WasmPluginRuntime,
         vault: AndroidKeystorePluginVault,
@@ -136,6 +246,7 @@ internal class WasmPluginDebugActivity : Activity() {
         val gameId = requireNotNull(args.getString(EXTRA_GAME_ID)) { "missing game_id" }
         val variantId = args.getString(EXTRA_VARIANT_ID).orEmpty()
         val opId = args.getString(EXTRA_OP_ID)?.takeIf { it.isNotBlank() }
+        val locale = args.getString(EXTRA_LOCALE)?.takeIf { it.isNotBlank() } ?: "en-US"
         val gameDir =
             args.getString(EXTRA_GAME_DIR)?.takeIf { it.isNotBlank() }
                 ?: File(dataDir, "games/$gameId").path
@@ -143,7 +254,9 @@ internal class WasmPluginDebugActivity : Activity() {
             args.getString(EXTRA_PART_DIR)?.takeIf { it.isNotBlank() }
                 ?: File(dataDir, "parts").path
         val apiBaseOverride = args.getString(EXTRA_API_BASE_OVERRIDE)?.takeIf { it.isNotBlank() }
-        val concurrency = args.getInt(EXTRA_CONCURRENCY, 8).coerceIn(1, 32).toUInt()
+        val concurrency = args.getInt(EXTRA_CONCURRENCY, 10).coerceIn(1, 24).toUInt()
+        val maxAttempts = args.getInt(EXTRA_MAX_ATTEMPTS, 8).coerceIn(1, 16).toUInt()
+        val recordTranscriptPath = args.getString(EXTRA_RECORD_TRANSCRIPT_PATH)?.takeIf { it.isNotBlank() }
 
         val http = OkHttpPluginHttpClient()
         val fetcher = OkHttpByteFetcher("AmphoraDebugRunner/0.3")
@@ -152,22 +265,23 @@ internal class WasmPluginDebugActivity : Activity() {
                 config =
                 PluginSessionConfig(
                     pluginId = pluginId,
-                    locale = "en-US",
+                    locale = locale,
                     apiBaseOverride = apiBaseOverride,
-                    recordTranscript = false,
+                    recordTranscript = recordTranscriptPath != null,
                 ),
                 http = http,
                 vault = vault,
                 fetcher = fetcher,
+                workRunner = JvmPluginWorkRunner(),
             )
         val t0 = System.nanoTime()
-        var lastLogNs = t0
+        val lastLogNs = AtomicLong(t0)
         val observer =
             object : TransferObserver {
                 override fun onProgress(progress: TransferProgress) {
                     val now = System.nanoTime()
-                    if (now - lastLogNs >= 1_000_000_000L) {
-                        lastLogNs = now
+                    val prev = lastLogNs.get()
+                    if (now - prev >= 1_000_000_000L && lastLogNs.compareAndSet(prev, now)) {
                         val elapsedSec = ((now - t0) / 1e9).coerceAtLeast(0.001)
                         val mib = progress.bytesDone.toDouble() / (1024.0 * 1024.0)
                         Log.i(
@@ -184,38 +298,69 @@ internal class WasmPluginDebugActivity : Activity() {
                 override fun onSourceAuthExpired(sourceId: String): TransferSource? = null
             }
         val outcome =
-            session.installGame(
-                req =
-                WasmInstallRequest(
-                    opId = opId,
-                    sourceGameId = gameId,
-                    variantId = variantId,
-                    gameDir = gameDir,
-                    partDir = partDir,
-                    installedToken = null,
-                    verify = false,
-                    allowMetered = true,
-                    limits =
-                    TransferLimits(
-                        maxConcurrency = concurrency,
-                        maxAttempts = 4u,
-                        baseBackoffMs = 500uL,
-                        maxBackoffMs = 8_000uL,
-                        maxBytesPerSec = 0uL,
-                        minFreeBytes = 0uL,
-                        availableBytes = null,
+            try {
+                session.installGame(
+                    req =
+                    WasmInstallRequest(
+                        opId = opId,
+                        sourceGameId = gameId,
+                        variantId = variantId,
+                        gameDir = gameDir,
+                        partDir = partDir,
+                        installedToken = null,
+                        verify = false,
+                        allowMetered = true,
+                        limits =
+                        TransferLimits(
+                            maxConcurrency = concurrency,
+                            maxAttempts = maxAttempts,
+                            baseBackoffMs = 400uL,
+                            maxBackoffMs = 8_000uL,
+                            maxBytesPerSec = 0uL,
+                            minFreeBytes = 0uL,
+                            availableBytes = null,
+                        ),
                     ),
-                ),
-                observer = observer,
-                cancel = CancelToken(),
-            )
+                    observer = observer,
+                    cancel = CancelToken(),
+                )
+            } finally {
+                if (recordTranscriptPath != null) {
+                    runCatching {
+                        val outFile = File(recordTranscriptPath)
+                        outFile.parentFile?.mkdirs()
+                        outFile.writeText(session.exportTranscriptJson())
+                    }
+                }
+            }
         val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        val stats = session.stats()
         return DebugResult(
             ok = true,
             mode = "install_game",
             detail = "op=${outcome.opId} build=${outcome.buildToken} bytes=${outcome.sizeBytes} " +
-                "elapsed_ms=$elapsedMs jna_writes=${fetcher.jnaWriteCount.get()}",
+                "elapsed_ms=$elapsedMs calls=${stats.calls} fuel=${stats.totalFuelUsed} " +
+                "jna_writes=${fetcher.jnaWriteCount.get()}",
             count = outcome.launchTargets.size,
+        )
+    }
+
+    private fun runReplay(extras: Bundle?): DebugResult {
+        val args = requireNotNull(extras) { "missing intent extras" }
+        val wasmPath = requireNotNull(args.getString(EXTRA_WASM_PATH)) { "missing wasm_path" }
+        val transcriptPath = requireNotNull(args.getString(EXTRA_TRANSCRIPT_PATH)) { "missing transcript_path" }
+        val report =
+            replayPluginTranscript(
+                wasmBytes = File(wasmPath).readBytes(),
+                transcriptJson = File(transcriptPath).readText(),
+                maxMemoryBytes = 0u,
+                maxFuelPerCall = 0uL,
+            )
+        return DebugResult(
+            ok = true,
+            mode = "replay",
+            detail = "turns=${report.turns} fuel=${report.totalFuelUsed} elapsed_ms=${report.elapsedMs}",
+            count = report.turns.toInt(),
         )
     }
 
@@ -237,6 +382,8 @@ internal class WasmPluginDebugActivity : Activity() {
         const val EXTRA_MANIFEST_PATH = "manifest_path"
         const val EXTRA_SIGNATURE_PATH = "signature_path"
         const val EXTRA_WASM_PATH = "wasm_path"
+        const val EXTRA_TRANSCRIPT_PATH = "transcript_path"
+        const val EXTRA_RECORD_TRANSCRIPT_PATH = "record_transcript_path"
         const val EXTRA_TRUSTED_KEY = "trusted_key"
         const val EXTRA_PLUGIN_ID = "plugin_id"
         const val EXTRA_GAME_ID = "game_id"
@@ -246,6 +393,12 @@ internal class WasmPluginDebugActivity : Activity() {
         const val EXTRA_PART_DIR = "part_dir"
         const val EXTRA_API_BASE_OVERRIDE = "api_base_override"
         const val EXTRA_CONCURRENCY = "concurrency"
+        const val EXTRA_MAX_ATTEMPTS = "max_attempts"
+        const val EXTRA_LOCALE = "locale"
+        const val EXTRA_QUERY = "query"
+        const val EXTRA_FEED_ID = "feed_id"
+        const val EXTRA_PAGE_TOKEN = "page_token"
+        const val EXTRA_PAGE_SIZE = "page_size"
 
         val JSON = Json { prettyPrint = true }
         val EXECUTOR =

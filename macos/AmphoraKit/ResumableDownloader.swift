@@ -133,6 +133,21 @@ public final class ResumableDownloader: Sendable {
 /// by `task.taskIdentifier`. Validates every redirect against HTTPS / strict loopback HTTP
 /// and cooperatively polls `CancelToken` so stalled fetches abort promptly.
 public final class URLSessionByteFetcher: ByteFetcher, @unchecked Sendable {
+    static let forbiddenTransferHeaders: Set<String> = [
+        "host",
+        "connection",
+        "keep-alive",
+        "transfer-encoding",
+        "te",
+        "trailer",
+        "upgrade",
+        "content-length",
+        "proxy-authorization",
+        "proxy-connection",
+        "proxy-authenticate",
+        "accept-encoding",
+        "range",
+    ]
     private let userAgent: String
     private let timeoutSeconds: TimeInterval
     private let router = SessionRouterDelegate()
@@ -205,10 +220,14 @@ public final class URLSessionByteFetcher: ByteFetcher, @unchecked Sendable {
         )
         urlRequest.httpMethod = "GET"
         urlRequest.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        urlRequest.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         for header in request.headers {
+            let lower = header.name.lowercased()
+            if URLSessionByteFetcher.forbiddenTransferHeaders.contains(lower) {
+                continue
+            }
             urlRequest.setValue(header.value, forHTTPHeaderField: header.name)
         }
+        urlRequest.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let range = request.range {
             let endPart = range.endInclusive.map(String.init) ?? ""
             urlRequest.setValue("bytes=\(range.start)-\(endPart)", forHTTPHeaderField: "Range")

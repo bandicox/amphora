@@ -9,6 +9,8 @@ import build.amphora.core.PluginHttpResponse
 import build.amphora.core.PluginKeyValue
 import build.amphora.core.PluginRuntimeException
 import build.amphora.core.PluginSecretVault
+import build.amphora.core.PluginTransferWork
+import build.amphora.core.PluginWorkRunner
 import build.amphora.sdk.internal.engine.AmphoraOkHttp
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -19,6 +21,7 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -77,7 +80,7 @@ internal class OkHttpPluginHttpClient(
         val secretHeaderNames = request.secretHeaderNames.map { it.lowercase(Locale.US) }.toSet()
         val hasSecretHeaders = secretHeaderNames.isNotEmpty()
         var redirects = 0
-        val timeoutMs = request.timeoutMs.toInt().coerceIn(1_000, 30_000).toLong()
+        val timeoutMs = request.timeoutMs.toInt().coerceIn(1_000, 60_000).toLong()
         val callClient =
             baseClient.newBuilder()
                 .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
@@ -101,14 +104,15 @@ internal class OkHttpPluginHttpClient(
                 Request.Builder()
                     .url(currentUrl)
                     .method(currentMethod, requestBody)
-                    .header("Accept-Encoding", "identity")
             val hasUa = headers.any { it.key.equals("User-Agent", ignoreCase = true) }
             if (!hasUa) {
                 reqBuilder.header("User-Agent", defaultUserAgent)
             }
             for (header in headers) {
+                if (header.key.lowercase(Locale.US) in FORBIDDEN_PLUGIN_HEADERS) continue
                 reqBuilder.header(header.key, header.value)
             }
+            reqBuilder.header("Accept-Encoding", "identity")
 
             val call = callClient.newCall(reqBuilder.build())
             activeCalls.add(call)
@@ -429,3 +433,67 @@ internal class InMemoryPluginSecretVault : PluginSecretVault {
         secrets.remove(scope to slot)
     }
 }
+
+/**
+ * Host-owned JVM thread runner implementing `amphora-core`'s [PluginWorkRunner]
+ * (D20 / Fable §4.3 Shape 2). Each worker runs on a JVM-attached thread for its
+ * full lifetime, avoiding per-piece JNA `AttachCurrentThread`/`DetachCurrentThread`
+ * thrash on Android ART.
+ */
+internal class JvmPluginWorkRunner : PluginWorkRunner {
+    override fun runParallel(workerCount: UInt, work: PluginTransferWork) {
+        val count = workerCount.toInt().coerceIn(1, 24)
+        if (count <= 1) {
+            work.runWorker()
+            return
+        }
+        val latch = CountDownLatch(count - 1)
+        for (idx in 1 until count) {
+            val worker =
+                Thread(
+                    {
+                        try {
+                            work.runWorker()
+                        } finally {
+                            latch.countDown()
+                        }
+                    },
+                    "amphora-plugin-xfer-$idx",
+                )
+            worker.isDaemon = true
+            worker.start()
+        }
+        try {
+            work.runWorker()
+        } finally {
+            var interrupted = false
+            while (true) {
+                try {
+                    latch.await()
+                    break
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+}
+
+private val FORBIDDEN_PLUGIN_HEADERS =
+    setOf(
+        "host",
+        "connection",
+        "keep-alive",
+        "transfer-encoding",
+        "te",
+        "trailer",
+        "upgrade",
+        "content-length",
+        "proxy-authorization",
+        "proxy-connection",
+        "proxy-authenticate",
+        "accept-encoding",
+    )

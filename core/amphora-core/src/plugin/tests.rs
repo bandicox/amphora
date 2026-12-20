@@ -22,7 +22,8 @@ use crate::plugin::manifest::{
 };
 use crate::plugin::runtime::{
     PluginHttpClient, PluginHttpRequest, PluginHttpResponse, PluginKeyValue, PluginRuntimeError, PluginSecretVault,
-    PluginSessionConfig, WasmInstallRequest, WasmPluginRuntime, replay_plugin_transcript,
+    PluginSessionConfig, PluginTransferWork, PluginWorkRunner, WasmInstallRequest, WasmPluginRuntime,
+    replay_plugin_transcript,
 };
 use crate::plugin::sandbox::{WasmPluginInstance, validate_wasm_module};
 use crate::transfer::model::{
@@ -34,6 +35,20 @@ fn test_signing_key(seed: u8) -> (SigningKey, String) {
     let sk = SigningKey::from_bytes(&[seed; 32]);
     let pk_hex = hex_encode(sk.verifying_key().as_bytes());
     (sk, pk_hex)
+}
+
+struct TestWorkRunner;
+
+impl PluginWorkRunner for TestWorkRunner {
+    fn run_parallel(&self, worker_count: u32, work: Arc<PluginTransferWork>) {
+        let count = worker_count.clamp(1, 24) as usize;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..count).map(|_| scope.spawn(|| work.run_worker())).collect();
+            for h in handles {
+                let _ = h.join();
+            }
+        });
+    }
 }
 
 fn sign_manifest(sk: &SigningKey, manifest: &PluginPackageManifest) -> (String, String) {
@@ -126,19 +141,19 @@ fn wasm_infinite_loop() -> Vec<u8> {
 
 fn push_section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
     out.push(id);
-    out.push(body.len() as u8);
+    push_uleb128_u32(out, body.len() as u32);
     out.extend_from_slice(body);
 }
 
 fn push_export(out: &mut Vec<u8>, name: &str, kind: u8, idx: u8) {
-    out.push(name.len() as u8);
+    push_uleb128_u32(out, name.len() as u32);
     out.extend_from_slice(name.as_bytes());
     out.push(kind);
     out.push(idx);
 }
 
 fn push_body(out: &mut Vec<u8>, body: &[u8]) {
-    out.push(body.len() as u8);
+    push_uleb128_u32(out, body.len() as u32);
     out.extend_from_slice(body);
 }
 
@@ -510,6 +525,7 @@ fn plugin_id_traversal_publisher_pinning_and_session_trap_recovery() {
             Box::new(NoopHttp),
             Box::new(InMemoryVault::default()),
             Box::new(NoopFetcher),
+            Box::new(TestWorkRunner),
         )
         .unwrap();
     let cancel = CancelToken::new();
@@ -608,6 +624,7 @@ fn real_itch_wasm_e2e_auth_catalog_install_403_refresh_and_offline_replay() {
             Box::new(ArcHttp(Arc::clone(&http))),
             Box::new(ArcVault(Arc::clone(&vault))),
             Box::new(ArcFetcher(Arc::clone(&fetcher))),
+            Box::new(TestWorkRunner),
         )
         .unwrap();
     let cancel = CancelToken::new();
@@ -727,6 +744,7 @@ fn real_itch_wasm_e2e_auth_catalog_install_403_refresh_and_offline_replay() {
             Box::new(ArcHttp(Arc::clone(&http))),
             Box::new(ArcVault(Arc::clone(&cold_vault))),
             Box::new(ArcFetcher(Arc::clone(&fetcher))),
+            Box::new(TestWorkRunner),
         )
         .unwrap();
     assert!(cold_session.status().ready);
@@ -883,6 +901,7 @@ fn step0_protocol_version_negotiation_allow_secret_read_and_recalibrated_limits(
             Box::new(NoopHttp),
             Box::new(InMemoryVault::default()),
             Box::new(NoopFetcher),
+            Box::new(TestWorkRunner),
         )
         .unwrap();
     let deny_err = sess_deny.sign_out(CancelToken::new()).unwrap_err();
@@ -922,6 +941,7 @@ fn step0_protocol_version_negotiation_allow_secret_read_and_recalibrated_limits(
             Box::new(NoopHttp),
             Box::new(SharedVault(Arc::clone(&vault))),
             Box::new(NoopFetcher),
+            Box::new(TestWorkRunner),
         )
         .unwrap();
     sess_allow.sign_out(CancelToken::new()).expect("SecretPut + SecretGet with allow_secret_read must succeed");
@@ -948,6 +968,7 @@ fn step0_protocol_version_negotiation_allow_secret_read_and_recalibrated_limits(
             Box::new(NoopHttp),
             Box::new(InMemoryVault::default()),
             Box::new(NoopFetcher),
+            Box::new(TestWorkRunner),
         )
         .unwrap();
     let unk_err = sess_unk.sign_out(CancelToken::new()).unwrap_err();
@@ -955,4 +976,736 @@ fn step0_protocol_version_negotiation_allow_secret_read_and_recalibrated_limits(
         matches!(unk_err, PluginRuntimeError::ProtocolError { .. }),
         "unknown/empty effect payload must fail with ProtocolError, got {unk_err:?}"
     );
+}
+
+fn push_uleb128_u32(out: &mut Vec<u8>, mut val: u32) {
+    loop {
+        let mut byte = (val & 0x7f) as u8;
+        val >>= 7;
+        if val != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+/// Builds a tiny valid zero-import Wasm module that returns `turns[call_index]`
+/// on each successive `amphora_handle` call (empty batch once past `turns.len()`).
+fn wasm_emit_scripted_turns(turns: &[Vec<u8>]) -> Vec<u8> {
+    let mut blob = Vec::new();
+    let mut packed_turns = Vec::with_capacity(turns.len());
+    let base_offset: u32 = 1024;
+    for t in turns {
+        let off = base_offset + blob.len() as u32;
+        blob.extend_from_slice(t);
+        packed_turns.push(((off as u64) << 32) | (t.len() as u64));
+    }
+    let pages: u32 = ((base_offset as usize + blob.len() + 16_384) / 65_536 + 1) as u32;
+    let alloc_ptr: u32 = base_offset + blob.len() as u32 + 64;
+
+    let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    let mut types = vec![0x03];
+    types.extend_from_slice(&[0x60, 0x01, 0x7f, 0x01, 0x7f]); // alloc(i32)->i32
+    types.extend_from_slice(&[0x60, 0x02, 0x7f, 0x7f, 0x00]); // dealloc(i32,i32)
+    types.extend_from_slice(&[0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7e]); // handle(i32,i32)->i64
+    push_section(&mut out, 1, &types);
+    push_section(&mut out, 3, &[0x03, 0x00, 0x01, 0x02]);
+    let mut mem = vec![0x01, 0x00];
+    push_uleb128_u32(&mut mem, pages);
+    push_section(&mut out, 5, &mem);
+    // Mutable global 0 (i32) = 0
+    push_section(&mut out, 6, &[0x01, 0x7f, 0x01, 0x41, 0x00, 0x0b]);
+    let mut exports = vec![0x04];
+    push_export(&mut exports, "memory", 0x02, 0);
+    push_export(&mut exports, "amphora_alloc", 0x00, 0);
+    push_export(&mut exports, "amphora_dealloc", 0x00, 1);
+    push_export(&mut exports, "amphora_handle", 0x00, 2);
+    push_section(&mut out, 7, &exports);
+
+    let mut handle_body = vec![
+        0x01, 0x01, 0x7f, // 1 local i32 (index 2)
+        0x23, 0x00, // global.get 0
+        0x22, 0x02, // local.tee 2
+        0x41, 0x01, // i32.const 1
+        0x6a, // i32.add
+        0x24, 0x00, // global.set 0
+    ];
+    for (idx, &packed) in packed_turns.iter().enumerate() {
+        handle_body.push(0x20); // local.get 2
+        handle_body.push(0x02);
+        handle_body.push(0x41); // i32.const idx
+        push_sleb128_i64(&mut handle_body, idx as i64);
+        handle_body.push(0x46); // i32.eq
+        handle_body.extend_from_slice(&[0x04, 0x40]); // if void
+        handle_body.push(0x42); // i64.const packed
+        push_sleb128_i64(&mut handle_body, packed as i64);
+        handle_body.push(0x0f); // return
+        handle_body.push(0x0b); // end if
+    }
+    handle_body.extend_from_slice(&[0x42, 0x00, 0x0b]); // return 0; end
+
+    let mut alloc_body = vec![0x00, 0x41];
+    push_sleb128_i64(&mut alloc_body, alloc_ptr as i64);
+    alloc_body.push(0x0b);
+
+    let mut code = vec![0x03];
+    push_body(&mut code, &alloc_body);
+    push_body(&mut code, &[0x00, 0x0b]);
+    push_body(&mut code, &handle_body);
+    push_section(&mut out, 10, &code);
+
+    if !blob.is_empty() {
+        let mut data = vec![0x01, 0x00, 0x41];
+        push_sleb128_i64(&mut data, base_offset as i64);
+        data.push(0x0b);
+        push_uleb128_u32(&mut data, blob.len() as u32);
+        data.extend_from_slice(&blob);
+        push_section(&mut out, 11, &data);
+    }
+    out
+}
+
+#[test]
+fn run_transfer_job_multi_batch_encrypted_workers_resume_and_domain_guard() {
+    use aes::Aes256;
+    use aes::cipher::{Array, BlockCipherEncrypt, BlockModeEncrypt, KeyInit, KeyIvInit, block_padding::Pkcs7};
+    use amphora_plugin_proto::{
+        InstallCompleteEffect, PluginEffect, PluginEffectBatch, PluginEffectPayload, PluginLaunchTarget,
+        RunTransferJobEffect, TransferJobFile, TransferJobPiece, TransferJobSource,
+    };
+    use prost::Message as _;
+    use sha1::{Digest as _, Sha1};
+
+    let key = [0x42u8; 32];
+    let encrypt_valve = |plain: &[u8], iv: [u8; 16]| -> Vec<u8> {
+        let ecb = Aes256::new(&Array(key));
+        let mut enc_iv = Array(iv);
+        ecb.encrypt_block(&mut enc_iv);
+        let cbc = cbc::Encryptor::<Aes256>::new(&Array(key), &Array(iv));
+        let ct = cbc.encrypt_padded_vec::<Pkcs7>(plain);
+        let mut wire = Vec::with_capacity(16 + ct.len());
+        wire.extend_from_slice(&enc_iv);
+        wire.extend_from_slice(&ct);
+        wire
+    };
+
+    let exe_p0 = b"MZ-part0-hello-amphora!".to_vec();
+    let exe_p1 = b"-part1-world-wasm-chunk!".to_vec();
+    let mut exe_full = exe_p0.clone();
+    exe_full.extend_from_slice(&exe_p1);
+    let data_v1 = b"old-data-from-batch-1".to_vec();
+    let data_v2 = b"overridden-data-from-batch-2-aes!".to_vec();
+
+    let mut routes: HashMap<String, Vec<u8>> = HashMap::new();
+    let make_piece = |plain: &[u8], offset: u64, iv_seed: u8, routes: &mut HashMap<String, Vec<u8>>| {
+        let sha1 = Sha1::digest(plain).to_vec();
+        let hex = crate::crypto::hex_encode(&sha1);
+        let wire = encrypt_valve(plain, [iv_seed; 16]);
+        let adler = crate::transfer::codec::compute_adler32(plain.to_vec(), 0);
+        routes.insert(format!("/depot/1001/chunk/{hex}"), wire.clone());
+        TransferJobPiece {
+            id_bytes: sha1,
+            file_offset: offset,
+            wire_len: wire.len() as u32,
+            plain_len: plain.len() as u32,
+            key_idx: 1,
+            container: 1, // AutoValve (raw inside AES)
+            adler32: adler,
+            url_group: "1001".to_owned(),
+            explicit_url_path: String::new(),
+        }
+    };
+
+    let p_exe0 = make_piece(&exe_p0, 0, 1, &mut routes);
+    let p_exe1 = make_piece(&exe_p1, exe_p0.len() as u64, 2, &mut routes);
+    let p_old = make_piece(&data_v1, 0, 3, &mut routes);
+    let p_new = make_piece(&data_v2, 0, 4, &mut routes);
+
+    let op_id = "op-xfer-test".to_owned();
+    let batch1 = PluginEffectBatch {
+        effects: vec![PluginEffect::new(PluginEffectPayload::RunTransferJob(RunTransferJobEffect {
+            op_id: op_id.clone(),
+            sources: vec![TransferJobSource {
+                id: "cdn1".to_owned(),
+                base_url: "https://cdn.example.test".to_owned(),
+                url_query: String::new(),
+                headers: Vec::new(),
+                weight: 10,
+            }],
+            decrypt_keys: vec![key.to_vec()],
+            piece_url_template: "/depot/{group}/chunk/{id_hex}".to_owned(),
+            files: vec![
+                TransferJobFile {
+                    rel_path: "bin/Game.exe".to_owned(),
+                    size: exe_full.len() as u64,
+                    whole_sha1: Sha1::digest(&exe_full).to_vec(),
+                    executable: true,
+                    pieces: vec![p_exe0, p_exe1],
+                },
+                TransferJobFile {
+                    rel_path: "Data/Config.txt".to_owned(),
+                    size: data_v1.len() as u64,
+                    whole_sha1: Sha1::digest(&data_v1).to_vec(),
+                    executable: false,
+                    pieces: vec![p_old],
+                },
+            ],
+            more_batches: true,
+        }))],
+    }
+    .encode_to_vec();
+
+    let batch2 = PluginEffectBatch {
+        effects: vec![PluginEffect::new(PluginEffectPayload::RunTransferJob(RunTransferJobEffect {
+            op_id: op_id.clone(),
+            sources: vec![],
+            decrypt_keys: vec![key.to_vec()],
+            piece_url_template: "/depot/{group}/chunk/{id_hex}".to_owned(),
+            files: vec![
+                // Case-insensitive override of Data/Config.txt preserves first-seen casing.
+                TransferJobFile {
+                    rel_path: "data/config.txt".to_owned(),
+                    size: data_v2.len() as u64,
+                    whole_sha1: Sha1::digest(&data_v2).to_vec(),
+                    executable: false,
+                    pieces: vec![p_new],
+                },
+                TransferJobFile {
+                    rel_path: "empty.marker".to_owned(),
+                    size: 0,
+                    whole_sha1: Vec::new(),
+                    executable: false,
+                    pieces: Vec::new(),
+                },
+            ],
+            more_batches: false,
+        }))],
+    }
+    .encode_to_vec();
+
+    let finish_batch = PluginEffectBatch {
+        effects: vec![PluginEffect::new(PluginEffectPayload::InstallComplete(InstallCompleteEffect {
+            op_id: op_id.clone(),
+            source_game_id: "42".to_owned(),
+            variant_id: "public".to_owned(),
+            build_token: "b:1;1001:99".to_owned(),
+            size_bytes: (exe_full.len() + data_v2.len()) as u64,
+            launch_targets: vec![PluginLaunchTarget {
+                exe_rel_path: "bin/Game.exe".to_owned(),
+                working_dir_rel: "bin".to_owned(),
+                args: Vec::new(),
+                label: "Test Game".to_owned(),
+                primary: true,
+            }],
+        }))],
+    }
+    .encode_to_vec();
+
+    let wasm = wasm_emit_scripted_turns(&[Vec::new(), batch1, batch2, finish_batch]);
+    let (sk, pk_hex) = test_signing_key(88);
+    let mut manifest = make_itch_manifest(&pk_hex, &wasm);
+    manifest.plugin_id = "org.test.xfer".to_owned();
+    manifest.allowed_domains = vec!["cdn.example.test".to_owned()];
+    manifest.secret_domains = Vec::new();
+    manifest.secret_slots = Vec::new();
+    let (manifest_json, sig_hex) = sign_manifest(&sk, &manifest);
+
+    struct MapFetcher {
+        routes: HashMap<String, Vec<u8>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl ByteFetcher for MapFetcher {
+        fn fetch(
+            &self,
+            request: FetchRequest,
+            sink: Arc<TransferStreamSink>,
+            _cancel: Arc<CancelToken>,
+        ) -> Result<(), TransferError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let path = request.url.strip_prefix("https://cdn.example.test").unwrap_or(&request.url);
+            let Some(body) = self.routes.get(path) else {
+                sink.on_response(404, None, None, None)?;
+                return Ok(());
+            };
+            sink.on_response(200, Some(body.len() as u64), None, None)?;
+            sink.write(body.clone())?;
+            Ok(())
+        }
+    }
+    struct NoopHttp;
+    impl PluginHttpClient for NoopHttp {
+        fn send(&self, _: PluginHttpRequest, _: Arc<CancelToken>) -> Result<PluginHttpResponse, PluginRuntimeError> {
+            Ok(PluginHttpResponse { status: 200, headers: Vec::new(), body: Vec::new(), error: None })
+        }
+    }
+    struct CountingObs(std::sync::atomic::AtomicUsize);
+    impl TransferObserver for CountingObs {
+        fn on_progress(&self, _: TransferProgress) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn on_source_auth_expired(&self, _: String) -> Option<TransferSource> {
+            None
+        }
+    }
+    struct SharedFetcher(Arc<MapFetcher>);
+    impl ByteFetcher for SharedFetcher {
+        fn fetch(&self, r: FetchRequest, s: Arc<TransferStreamSink>, c: Arc<CancelToken>) -> Result<(), TransferError> {
+            self.0.fetch(r, s, c)
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let rt = WasmPluginRuntime::new(tmp.path().to_string_lossy().into_owned(), false);
+    rt.install_package(manifest_json, sig_hex, wasm, vec![pk_hex.clone()]).unwrap();
+    let fetcher = Arc::new(MapFetcher { routes: routes.clone(), calls: std::sync::atomic::AtomicUsize::new(0) });
+    let sess = rt
+        .open_session(
+            PluginSessionConfig {
+                plugin_id: "org.test.xfer".to_owned(),
+                locale: "en-US".to_owned(),
+                api_base_override: None,
+                record_transcript: false,
+            },
+            Box::new(NoopHttp),
+            Box::new(InMemoryVault::default()),
+            Box::new(SharedFetcher(Arc::clone(&fetcher))),
+            Box::new(TestWorkRunner),
+        )
+        .unwrap();
+
+    let game_dir = tmp.path().join("game");
+    let part_dir = tmp.path().join("parts");
+    let outcome = sess
+        .install_game(
+            WasmInstallRequest {
+                op_id: Some(op_id.clone()),
+                source_game_id: "42".to_owned(),
+                variant_id: "public".to_owned(),
+                game_dir: game_dir.to_string_lossy().into_owned(),
+                part_dir: part_dir.to_string_lossy().into_owned(),
+                installed_token: None,
+                verify: false,
+                allow_metered: true,
+                limits: TransferLimits { max_concurrency: 4, ..TransferLimits::default() },
+            },
+            Box::new(CountingObs(std::sync::atomic::AtomicUsize::new(0))),
+            CancelToken::new(),
+        )
+        .expect("multi-batch RunTransferJob must succeed");
+    assert_eq!(outcome.build_token, "b:1;1001:99");
+    assert_eq!(std::fs::read(game_dir.join("bin/Game.exe")).unwrap(), exe_full);
+    assert_eq!(std::fs::read(game_dir.join("Data/Config.txt")).unwrap(), data_v2);
+    assert_eq!(std::fs::read(game_dir.join("empty.marker")).unwrap(), b"");
+    assert_eq!(
+        fetcher.calls.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "overridden batch1 piece must not be fetched"
+    );
+
+    // Re-running over already-committed directory reuses all files via local SHA-1 with 0 network fetches!
+    let sess2 = rt
+        .open_session(
+            PluginSessionConfig {
+                plugin_id: "org.test.xfer".to_owned(),
+                locale: "en-US".to_owned(),
+                api_base_override: None,
+                record_transcript: false,
+            },
+            Box::new(NoopHttp),
+            Box::new(InMemoryVault::default()),
+            Box::new(SharedFetcher(Arc::clone(&fetcher))),
+            Box::new(TestWorkRunner),
+        )
+        .unwrap();
+    sess2
+        .install_game(
+            WasmInstallRequest {
+                op_id: Some(op_id),
+                source_game_id: "42".to_owned(),
+                variant_id: "public".to_owned(),
+                game_dir: game_dir.to_string_lossy().into_owned(),
+                part_dir: part_dir.to_string_lossy().into_owned(),
+                installed_token: None,
+                verify: false,
+                allow_metered: true,
+                limits: TransferLimits { max_concurrency: 4, ..TransferLimits::default() },
+            },
+            Box::new(CountingObs(std::sync::atomic::AtomicUsize::new(0))),
+            CancelToken::new(),
+        )
+        .expect("re-install over committed files must succeed with 0 fetches");
+    assert_eq!(fetcher.calls.load(std::sync::atomic::Ordering::SeqCst), 3, "local SHA-1 reuse must make 0 HTTP calls");
+
+    // Disallowed CDN domain in RunTransferJob must fail with PermissionDenied!
+    let bad_batch = PluginEffectBatch {
+        effects: vec![PluginEffect::new(PluginEffectPayload::RunTransferJob(RunTransferJobEffect {
+            op_id: "op-bad-domain".to_owned(),
+            sources: vec![TransferJobSource {
+                id: "evil".to_owned(),
+                base_url: "https://evil.invalid".to_owned(),
+                url_query: String::new(),
+                headers: Vec::new(),
+                weight: 10,
+            }],
+            decrypt_keys: Vec::new(),
+            piece_url_template: "/{id_hex}".to_owned(),
+            files: vec![TransferJobFile {
+                rel_path: "a.bin".to_owned(),
+                size: 0,
+                whole_sha1: Vec::new(),
+                executable: false,
+                pieces: Vec::new(),
+            }],
+            more_batches: false,
+        }))],
+    }
+    .encode_to_vec();
+    let bad_wasm = wasm_emit_scripted_turns(&[Vec::new(), bad_batch]);
+    let mut bad_m = make_itch_manifest(&pk_hex, &bad_wasm);
+    bad_m.plugin_id = "org.test.baddom".to_owned();
+    bad_m.allowed_domains = vec!["cdn.example.test".to_owned()];
+    bad_m.secret_domains = Vec::new();
+    bad_m.secret_slots = Vec::new();
+    let (bj, bs) = sign_manifest(&sk, &bad_m);
+    rt.install_package(bj, bs, bad_wasm, vec![pk_hex]).unwrap();
+    let sess_bad = rt
+        .open_session(
+            PluginSessionConfig {
+                plugin_id: "org.test.baddom".to_owned(),
+                locale: "en-US".to_owned(),
+                api_base_override: None,
+                record_transcript: false,
+            },
+            Box::new(NoopHttp),
+            Box::new(InMemoryVault::default()),
+            Box::new(SharedFetcher(Arc::clone(&fetcher))),
+            Box::new(TestWorkRunner),
+        )
+        .unwrap();
+    let err = sess_bad
+        .install_game(
+            WasmInstallRequest {
+                op_id: Some("op-bad-domain".to_owned()),
+                source_game_id: "42".to_owned(),
+                variant_id: "public".to_owned(),
+                game_dir: tmp.path().join("bad-game").to_string_lossy().into_owned(),
+                part_dir: part_dir.to_string_lossy().into_owned(),
+                installed_token: None,
+                verify: false,
+                allow_metered: true,
+                limits: TransferLimits::default(),
+            },
+            Box::new(CountingObs(std::sync::atomic::AtomicUsize::new(0))),
+            CancelToken::new(),
+        )
+        .unwrap_err();
+    assert!(matches!(err, PluginRuntimeError::PermissionDenied { .. }), "disallowed CDN must fail, got {err:?}");
+}
+
+#[test]
+fn carbon_audit_forbidden_headers_case_launch_and_more_batches_idle_guard() {
+    use amphora_plugin_proto::{
+        HttpHeader, HttpRequestEffect, InstallCompleteEffect, KeyValue, PluginEffect, PluginEffectBatch,
+        PluginEffectPayload, PluginLaunchTarget, RunTransferJobEffect, TransferJobFile, TransferJobSource,
+    };
+    use prost::Message;
+
+    let (sk, pk_hex) = test_signing_key(0x73);
+    let tmp = TempDir::new().unwrap();
+    let rt = WasmPluginRuntime::new(tmp.path().to_string_lossy().into_owned(), false);
+
+    struct NoopHttp;
+    impl PluginHttpClient for NoopHttp {
+        fn send(&self, _: PluginHttpRequest, _: Arc<CancelToken>) -> Result<PluginHttpResponse, PluginRuntimeError> {
+            Ok(PluginHttpResponse { status: 200, headers: Vec::new(), body: Vec::new(), error: None })
+        }
+    }
+    struct NoopFetcher;
+    impl ByteFetcher for NoopFetcher {
+        fn fetch(&self, _: FetchRequest, _: Arc<TransferStreamSink>, _: Arc<CancelToken>) -> Result<(), TransferError> {
+            Ok(())
+        }
+    }
+    struct NoopObs;
+    impl TransferObserver for NoopObs {
+        fn on_progress(&self, _: TransferProgress) {}
+        fn on_source_auth_expired(&self, _: String) -> Option<TransferSource> {
+            None
+        }
+    }
+
+    // 1. Host: domain-fronting & Accept-Encoding override in HttpRequest must be rejected with PermissionDenied.
+    for forbidden_name in ["Host", "Accept-Encoding", "Transfer-Encoding"] {
+        let bad_http = PluginEffectBatch {
+            effects: vec![PluginEffect::new(PluginEffectPayload::HttpRequest(HttpRequestEffect {
+                req_id: 1,
+                method: "GET".to_owned(),
+                url: "https://cdn.example.test/ok".to_owned(),
+                headers: vec![HttpHeader {
+                    name: forbidden_name.to_owned(),
+                    value: "evil.example".to_owned(),
+                    secret_slot: String::new(),
+                    secret_prefix: String::new(),
+                }],
+                body: Vec::new(),
+                follow_redirects: false,
+                timeout_ms: 5_000,
+            }))],
+        }
+        .encode_to_vec();
+        let wasm = wasm_emit_scripted_turns(&[Vec::new(), bad_http]);
+        let mut m = make_itch_manifest(&pk_hex, &wasm);
+        m.plugin_id = format!("org.test.hdr.{}", forbidden_name.to_ascii_lowercase().replace('-', ""));
+        m.allowed_domains = vec!["cdn.example.test".to_owned()];
+        m.secret_domains = Vec::new();
+        m.secret_slots = Vec::new();
+        let (mj, ms) = sign_manifest(&sk, &m);
+        rt.install_package(mj, ms, wasm, vec![pk_hex.clone()]).unwrap();
+        let sess = rt
+            .open_session(
+                PluginSessionConfig {
+                    plugin_id: m.plugin_id,
+                    locale: "en-US".to_owned(),
+                    api_base_override: None,
+                    record_transcript: false,
+                },
+                Box::new(NoopHttp),
+                Box::new(InMemoryVault::default()),
+                Box::new(NoopFetcher),
+                Box::new(TestWorkRunner),
+            )
+            .unwrap();
+        let err = sess.sign_out(CancelToken::new()).unwrap_err();
+        assert!(
+            matches!(err, PluginRuntimeError::PermissionDenied { .. }),
+            "forbidden HttpRequest header '{forbidden_name}' must fail with PermissionDenied, got {err:?}"
+        );
+    }
+
+    // 2. Host: / Range: in RunTransferJob source headers must be rejected with PermissionDenied.
+    for forbidden_name in ["Host", "Range", "Accept-Encoding"] {
+        let bad_xfer = PluginEffectBatch {
+            effects: vec![PluginEffect::new(PluginEffectPayload::RunTransferJob(RunTransferJobEffect {
+                op_id: "op-hdr".to_owned(),
+                sources: vec![TransferJobSource {
+                    id: "cdn0".to_owned(),
+                    base_url: "https://cdn.example.test".to_owned(),
+                    url_query: String::new(),
+                    headers: vec![KeyValue { key: forbidden_name.to_owned(), value: "bad".to_owned() }],
+                    weight: 10,
+                }],
+                decrypt_keys: Vec::new(),
+                piece_url_template: "/{id_hex}".to_owned(),
+                files: vec![TransferJobFile {
+                    rel_path: "a.bin".to_owned(),
+                    size: 0,
+                    whole_sha1: Vec::new(),
+                    executable: false,
+                    pieces: Vec::new(),
+                }],
+                more_batches: false,
+            }))],
+        }
+        .encode_to_vec();
+        let wasm = wasm_emit_scripted_turns(&[Vec::new(), bad_xfer]);
+        let mut m = make_itch_manifest(&pk_hex, &wasm);
+        m.plugin_id = format!("org.test.xhdr.{}", forbidden_name.to_ascii_lowercase().replace('-', ""));
+        m.allowed_domains = vec!["cdn.example.test".to_owned()];
+        m.secret_domains = Vec::new();
+        m.secret_slots = Vec::new();
+        let (mj, ms) = sign_manifest(&sk, &m);
+        rt.install_package(mj, ms, wasm, vec![pk_hex.clone()]).unwrap();
+        let sess = rt
+            .open_session(
+                PluginSessionConfig {
+                    plugin_id: m.plugin_id,
+                    locale: "en-US".to_owned(),
+                    api_base_override: None,
+                    record_transcript: false,
+                },
+                Box::new(NoopHttp),
+                Box::new(InMemoryVault::default()),
+                Box::new(NoopFetcher),
+                Box::new(TestWorkRunner),
+            )
+            .unwrap();
+        let err = sess
+            .install_game(
+                WasmInstallRequest {
+                    op_id: Some("op-hdr".to_owned()),
+                    source_game_id: "1".to_owned(),
+                    variant_id: "public".to_owned(),
+                    game_dir: tmp.path().join("hdr-game").to_string_lossy().into_owned(),
+                    part_dir: tmp.path().join("hdr-part").to_string_lossy().into_owned(),
+                    installed_token: None,
+                    verify: false,
+                    allow_metered: true,
+                    limits: TransferLimits::default(),
+                },
+                Box::new(NoopObs),
+                CancelToken::new(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, PluginRuntimeError::PermissionDenied { .. }),
+            "forbidden transfer header '{forbidden_name}' must fail with PermissionDenied, got {err:?}"
+        );
+    }
+
+    // 3. Guest that emits more_batches=true and then goes idle must fail immediately with ProtocolError (not spin).
+    let idle_batch = PluginEffectBatch {
+        effects: vec![PluginEffect::new(PluginEffectPayload::RunTransferJob(RunTransferJobEffect {
+            op_id: "op-idle-batch".to_owned(),
+            sources: vec![TransferJobSource {
+                id: "cdn0".to_owned(),
+                base_url: "https://cdn.example.test".to_owned(),
+                url_query: String::new(),
+                headers: Vec::new(),
+                weight: 10,
+            }],
+            decrypt_keys: Vec::new(),
+            piece_url_template: "/{id_hex}".to_owned(),
+            files: vec![TransferJobFile {
+                rel_path: "a.bin".to_owned(),
+                size: 0,
+                whole_sha1: Vec::new(),
+                executable: false,
+                pieces: Vec::new(),
+            }],
+            more_batches: true,
+        }))],
+    }
+    .encode_to_vec();
+    let wasm_idle = wasm_emit_scripted_turns(&[Vec::new(), idle_batch, Vec::new()]);
+    let mut m_idle = make_itch_manifest(&pk_hex, &wasm_idle);
+    m_idle.plugin_id = "org.test.idlebatch".to_owned();
+    m_idle.allowed_domains = vec!["cdn.example.test".to_owned()];
+    m_idle.secret_domains = Vec::new();
+    m_idle.secret_slots = Vec::new();
+    let (ij, isig) = sign_manifest(&sk, &m_idle);
+    rt.install_package(ij, isig, wasm_idle, vec![pk_hex.clone()]).unwrap();
+    let sess_idle = rt
+        .open_session(
+            PluginSessionConfig {
+                plugin_id: "org.test.idlebatch".to_owned(),
+                locale: "en-US".to_owned(),
+                api_base_override: None,
+                record_transcript: false,
+            },
+            Box::new(NoopHttp),
+            Box::new(InMemoryVault::default()),
+            Box::new(NoopFetcher),
+            Box::new(TestWorkRunner),
+        )
+        .unwrap();
+    let idle_err = sess_idle
+        .install_game(
+            WasmInstallRequest {
+                op_id: Some("op-idle-batch".to_owned()),
+                source_game_id: "1".to_owned(),
+                variant_id: "public".to_owned(),
+                game_dir: tmp.path().join("idle-game").to_string_lossy().into_owned(),
+                part_dir: tmp.path().join("idle-part").to_string_lossy().into_owned(),
+                installed_token: None,
+                verify: false,
+                allow_metered: true,
+                limits: TransferLimits::default(),
+            },
+            Box::new(NoopObs),
+            CancelToken::new(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(idle_err, PluginRuntimeError::ProtocolError { .. }),
+        "idle guest after more_batches=true must fail with ProtocolError, got {idle_err:?}"
+    );
+
+    // 4. Case-insensitive launch target resolution across pre-existing differing dir casing (`bin/` vs `Bin/Game.exe`).
+    let case_game_dir = tmp.path().join("case-game");
+    std::fs::create_dir_all(case_game_dir.join("bin")).unwrap();
+    let b_case = PluginEffectBatch {
+        effects: vec![PluginEffect::new(PluginEffectPayload::RunTransferJob(RunTransferJobEffect {
+            op_id: "op-case".to_owned(),
+            sources: vec![TransferJobSource {
+                id: "cdn0".to_owned(),
+                base_url: "https://cdn.example.test".to_owned(),
+                url_query: String::new(),
+                headers: Vec::new(),
+                weight: 10,
+            }],
+            decrypt_keys: Vec::new(),
+            piece_url_template: "/{id_hex}".to_owned(),
+            files: vec![TransferJobFile {
+                rel_path: "Bin/Game.exe".to_owned(),
+                size: 0,
+                whole_sha1: Vec::new(),
+                executable: true,
+                pieces: Vec::new(),
+            }],
+            more_batches: false,
+        }))],
+    }
+    .encode_to_vec();
+    let done_case = PluginEffectBatch {
+        effects: vec![PluginEffect::new(PluginEffectPayload::InstallComplete(InstallCompleteEffect {
+            op_id: "op-case".to_owned(),
+            source_game_id: "1".to_owned(),
+            variant_id: "public".to_owned(),
+            build_token: "b:1".to_owned(),
+            size_bytes: 0,
+            launch_targets: vec![PluginLaunchTarget {
+                exe_rel_path: "BIN/game.exe".to_owned(),
+                working_dir_rel: "BIN".to_owned(),
+                args: Vec::new(),
+                label: "Play".to_owned(),
+                primary: true,
+            }],
+        }))],
+    }
+    .encode_to_vec();
+    let wasm_case = wasm_emit_scripted_turns(&[Vec::new(), b_case, done_case]);
+    let mut m_case = make_itch_manifest(&pk_hex, &wasm_case);
+    m_case.plugin_id = "org.test.case".to_owned();
+    m_case.allowed_domains = vec!["cdn.example.test".to_owned()];
+    m_case.secret_domains = Vec::new();
+    m_case.secret_slots = Vec::new();
+    let (cj, cs) = sign_manifest(&sk, &m_case);
+    rt.install_package(cj, cs, wasm_case, vec![pk_hex]).unwrap();
+    let sess_case = rt
+        .open_session(
+            PluginSessionConfig {
+                plugin_id: "org.test.case".to_owned(),
+                locale: "en-US".to_owned(),
+                api_base_override: None,
+                record_transcript: false,
+            },
+            Box::new(NoopHttp),
+            Box::new(InMemoryVault::default()),
+            Box::new(NoopFetcher),
+            Box::new(TestWorkRunner),
+        )
+        .unwrap();
+    let out_case = sess_case
+        .install_game(
+            WasmInstallRequest {
+                op_id: Some("op-case".to_owned()),
+                source_game_id: "1".to_owned(),
+                variant_id: "public".to_owned(),
+                game_dir: case_game_dir.to_string_lossy().into_owned(),
+                part_dir: tmp.path().join("case-part").to_string_lossy().into_owned(),
+                installed_token: None,
+                verify: false,
+                allow_metered: true,
+                limits: TransferLimits::default(),
+            },
+            Box::new(NoopObs),
+            CancelToken::new(),
+        )
+        .expect("case-insensitive launch target resolution must succeed");
+    assert_eq!(out_case.launch_targets.len(), 1);
+    assert_eq!(out_case.launch_targets[0].exe_rel_path.to_ascii_lowercase(), "bin/game.exe");
+    assert!(out_case.launch_targets[0].working_dir_rel.as_deref().is_some_and(|w| w.eq_ignore_ascii_case("bin")));
 }

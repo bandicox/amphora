@@ -60,17 +60,20 @@ public final class URLSessionPluginHttpClient: PluginHttpClient, @unchecked Send
             throw PluginRuntimeError.PermissionDenied(reason: "Domain not in allowedDomains: \(request.url)")
         }
 
-        let timeoutSec = TimeInterval(max(1_000, min(request.timeoutMs, 30_000))) / 1000.0
+        let timeoutSec = TimeInterval(max(1_000, min(request.timeoutMs, 60_000))) / 1000.0
         var urlRequest = URLRequest(
             url: url,
             cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: timeoutSec
         )
         urlRequest.httpMethod = request.method
-        urlRequest.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         var hasUserAgent = false
         for h in request.headers {
-            if h.key.caseInsensitiveCompare("User-Agent") == .orderedSame {
+            let lower = h.key.lowercased()
+            if MacPluginHost.forbiddenPluginHeaders.contains(lower) {
+                continue
+            }
+            if lower == "user-agent" {
                 hasUserAgent = true
             }
             urlRequest.setValue(h.value, forHTTPHeaderField: h.key)
@@ -78,6 +81,7 @@ public final class URLSessionPluginHttpClient: PluginHttpClient, @unchecked Send
         if !hasUserAgent {
             urlRequest.setValue(defaultUserAgent, forHTTPHeaderField: "User-Agent")
         }
+        urlRequest.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if !request.body.isEmpty {
             urlRequest.httpBody = request.body
         }
@@ -220,16 +224,58 @@ public final class InMemoryPluginSecretVault: PluginSecretVault, @unchecked Send
     }
 }
 
+/// Host-owned macOS thread runner implementing `amphora-core`'s `PluginWorkRunner`
+/// (D20 / Fable §4.3 Shape 2). Spawns native Foundation threads so I/O concurrency
+/// matches `workerCount` without saturating libdispatch's CPU-bound width cap.
+public final class DispatchPluginWorkRunner: PluginWorkRunner, @unchecked Sendable {
+    public init() {}
+
+    public func runParallel(workerCount: UInt32, work: PluginTransferWork) {
+        let count = max(1, min(Int(workerCount), 24))
+        if count <= 1 {
+            work.runWorker()
+            return
+        }
+        let group = DispatchGroup()
+        for _ in 1..<count {
+            group.enter()
+            Thread.detachNewThread {
+                defer { group.leave() }
+                work.runWorker()
+            }
+        }
+        work.runWorker()
+        group.wait()
+    }
+}
+
 /// High-level macOS host wrapper around `amphora-core`'s Stage P `WasmPluginRuntime`.
 public final class MacPluginHost: Sendable {
+    static let forbiddenPluginHeaders: Set<String> = [
+        "host",
+        "connection",
+        "keep-alive",
+        "transfer-encoding",
+        "te",
+        "trailer",
+        "upgrade",
+        "content-length",
+        "proxy-authorization",
+        "proxy-connection",
+        "proxy-authenticate",
+        "accept-encoding",
+    ]
+
     private let runtime: WasmPluginRuntime
     private let httpClient: URLSessionPluginHttpClient
     private let byteFetcher: URLSessionByteFetcher
+    private let workRunner: DispatchPluginWorkRunner
 
     public init(dataDir: URL, allowLoopbackTest: Bool = false) {
         self.runtime = WasmPluginRuntime(dataDir: dataDir.path, allowLoopbackTest: allowLoopbackTest)
         self.httpClient = URLSessionPluginHttpClient()
         self.byteFetcher = URLSessionByteFetcher()
+        self.workRunner = DispatchPluginWorkRunner()
     }
 
     deinit {
@@ -284,7 +330,8 @@ public final class MacPluginHost: Sendable {
             ),
             http: httpClient,
             vault: vault,
-            fetcher: byteFetcher
+            fetcher: byteFetcher,
+            workRunner: workRunner
         )
     }
 }

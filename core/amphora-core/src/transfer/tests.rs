@@ -1220,3 +1220,128 @@ fn stage_e1_step0_t1_small_files_t3_503_window_and_t4_401_url_query() {
     // Previously 2,000 files on M4 Pro took ~25 seconds (81 files/s); with T-1 batched bitset + DirCaseCache it must be < 5 s!
     assert!(elapsed_ms < 5_000, "T-1 small-file batching regressed: 2,000 files took {elapsed_ms} ms");
 }
+
+#[test]
+fn sparse_zero_run_and_zero_piece_files_with_whole_sha1_succeed() {
+    use sha1::{Digest as _, Sha1};
+    use tempfile::TempDir;
+
+    use crate::crypto::hex_encode;
+    use crate::transfer::chunk_job::run_transfer_job;
+
+    let dir = TempDir::new().unwrap();
+    let dest = dir.path().join("sparse-dest");
+    let state = dir.path().join("sparse-state");
+
+    // 1. All-zero 4096-byte file with 0 pieces + whole_check SHA-1.
+    let all_zero = vec![0u8; 4096];
+    let all_zero_sha1 = hex_encode(&Sha1::digest(&all_zero));
+
+    // 2. Multi-piece sparse file with an uncovered zero-gap in the middle and trailing zeros.
+    let mut sparse_multi = vec![0u8; 2048];
+    sparse_multi[0..256].copy_from_slice(&[0x5Au8; 256]);
+    sparse_multi[1024..1280].copy_from_slice(&[0xA5u8; 256]);
+    let sparse_multi_sha1 = hex_encode(&Sha1::digest(&sparse_multi));
+
+    // 3. Single-piece sparse file with trailing zeros.
+    let mut sparse_single = vec![0u8; 1024];
+    sparse_single[0..128].copy_from_slice(&[0x33u8; 128]);
+    let sparse_single_sha1 = hex_encode(&Sha1::digest(&sparse_single));
+
+    let spec = TransferJobSpec {
+        op_id: "sparse-zero-test".to_owned(),
+        dest_dir: dest.to_string_lossy().into_owned(),
+        state_dir: state.to_string_lossy().into_owned(),
+        sources: vec![test_source("mem", "https://mem.example", 10)],
+        files: vec![
+            FileItemSpec {
+                rel_path: "zeros.bin".to_owned(),
+                size: all_zero.len() as u64,
+                whole_check: Some(PieceCheck {
+                    algorithm: DigestAlgorithm::Sha1,
+                    expected_hex: all_zero_sha1,
+                    seed: 0,
+                }),
+                executable: false,
+                pieces: Vec::new(),
+            },
+            FileItemSpec {
+                rel_path: "multi_sparse.bin".to_owned(),
+                size: sparse_multi.len() as u64,
+                whole_check: Some(PieceCheck {
+                    algorithm: DigestAlgorithm::Sha1,
+                    expected_hex: sparse_multi_sha1,
+                    seed: 0,
+                }),
+                executable: false,
+                pieces: vec![
+                    PieceSpec {
+                        url_path: "/p1".to_owned(),
+                        range: None,
+                        file_offset: 0,
+                        wire_len: 256,
+                        plain_len: 256,
+                        decrypt: PieceDecrypt::None,
+                        container: PieceContainer::Raw,
+                        checks: Vec::new(),
+                    },
+                    PieceSpec {
+                        url_path: "/p2".to_owned(),
+                        range: None,
+                        file_offset: 1024,
+                        wire_len: 256,
+                        plain_len: 256,
+                        decrypt: PieceDecrypt::None,
+                        container: PieceContainer::Raw,
+                        checks: Vec::new(),
+                    },
+                ],
+            },
+            FileItemSpec {
+                rel_path: "single_sparse.bin".to_owned(),
+                size: sparse_single.len() as u64,
+                whole_check: Some(PieceCheck {
+                    algorithm: DigestAlgorithm::Sha1,
+                    expected_hex: sparse_single_sha1,
+                    seed: 0,
+                }),
+                executable: false,
+                pieces: vec![PieceSpec {
+                    url_path: "/p3".to_owned(),
+                    range: None,
+                    file_offset: 0,
+                    wire_len: 128,
+                    plain_len: 128,
+                    decrypt: PieceDecrypt::None,
+                    container: PieceContainer::Raw,
+                    checks: Vec::new(),
+                }],
+            },
+        ],
+        limits: fast_limits(2),
+    };
+
+    let summary = run_transfer_job(
+        spec,
+        fn_fetcher(|req, sink, _cancel| {
+            let body = if req.url.ends_with("/p1") {
+                vec![0x5Au8; 256]
+            } else if req.url.ends_with("/p2") {
+                vec![0xA5u8; 256]
+            } else {
+                vec![0x33u8; 128]
+            };
+            sink.on_response(200, Some(body.len() as u64), None, None)?;
+            sink.write(body)
+        }),
+        Box::new(RecordingObserver::default()),
+        CancelToken::new(),
+    )
+    .expect("sparse zero-run files with whole_check SHA-1 must succeed");
+
+    assert_eq!(summary.files, 3);
+    assert_eq!(summary.bytes, (all_zero.len() + sparse_multi.len() + sparse_single.len()) as u64);
+    assert_eq!(fs::read(dest.join("zeros.bin")).unwrap(), all_zero);
+    assert_eq!(fs::read(dest.join("multi_sparse.bin")).unwrap(), sparse_multi);
+    assert_eq!(fs::read(dest.join("single_sparse.bin")).unwrap(), sparse_single);
+}

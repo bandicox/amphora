@@ -37,7 +37,14 @@ struct AmphoraCli {
 
         Sandboxed Wasm plugin commands:
           plugin list --data-dir <dir>
-          plugin install --data-dir <dir> --manifest <manifest.json> --sig <hex> --wasm <plugin.wasm> [--trust-key <hex>]
+          plugin install --data-dir <dir> --manifest <manifest.json> --sig <hex|file> --wasm <plugin.wasm> [--trust-key <hex>]
+          plugin remove --data-dir <dir> <plugin-id>
+          plugin status --data-dir <dir> <plugin-id> [--locale <tag>]
+          plugin games --data-dir <dir> <plugin-id> [--locale <tag>] [--page-token <tok>] [--page-size <n>]
+          plugin feed --data-dir <dir> <plugin-id> <feed-id> [--locale <tag>] [--page-token <tok>] [--page-size <n>]
+          plugin search --data-dir <dir> <plugin-id> <query> [--locale <tag>] [--page-token <tok>] [--page-size <n>]
+          plugin detail --data-dir <dir> <plugin-id> <source-game-id> [--locale <tag>] [--record-transcript <path>]
+          plugin install-game --data-dir <dir> <plugin-id> <source-game-id> --game-dir <dir> [--part-dir <dir>] [--variant <id>] [--op-id <id>] [--concurrency <n>] [--locale <tag>] [--record-transcript <path>]
           plugin replay --wasm <plugin.wasm> --transcript <transcript.json>
         """
     }
@@ -61,7 +68,18 @@ struct AmphoraCli {
         var sigHex: String?
         var wasmPath: String?
         var transcriptPath: String?
+        var recordTranscriptPath: String?
         var trustKeys: [String] = []
+        var localeTag = "en-US"
+        var pageToken: String?
+        var pageSize: UInt32 = 25
+        var gameDirPath: String?
+        var partDirPath: String?
+        var variantId = ""
+        var opIdOverride: String?
+        var apiBaseOverride: String?
+        var allowLoopback = false
+        var concurrency: UInt32 = 12
         var positionals: [String] = []
 
         var i = 1
@@ -117,8 +135,38 @@ struct AmphoraCli {
                 wasmPath = try requireValue("--wasm")
             case "--transcript":
                 transcriptPath = try requireValue("--transcript")
+            case "--record-transcript":
+                recordTranscriptPath = try requireValue("--record-transcript")
             case "--trust-key":
                 trustKeys.append(try requireValue("--trust-key"))
+            case "--locale":
+                localeTag = try requireValue("--locale")
+            case "--page-token":
+                pageToken = try requireValue("--page-token")
+            case "--page-size":
+                let raw = try requireValue("--page-size")
+                guard let parsed = UInt32(raw), parsed > 0 else {
+                    throw CliError("Invalid --page-size: \(raw)")
+                }
+                pageSize = parsed
+            case "--game-dir":
+                gameDirPath = try requireValue("--game-dir")
+            case "--part-dir":
+                partDirPath = try requireValue("--part-dir")
+            case "--variant":
+                variantId = try requireValue("--variant")
+            case "--op-id":
+                opIdOverride = try requireValue("--op-id")
+            case "--api-base":
+                apiBaseOverride = try requireValue("--api-base")
+            case "--allow-loopback":
+                allowLoopback = true
+            case "--concurrency":
+                let raw = try requireValue("--concurrency")
+                guard let parsed = UInt32(raw), parsed > 0 else {
+                    throw CliError("Invalid --concurrency: \(raw)")
+                }
+                concurrency = parsed
             default:
                 // Allow unknown `--...` tokens only as the <value> of `settings set <id> <value>` (e.g. `wine.args`).
                 if arg.hasPrefix("--") && !(command == "settings" && positionals.count == 2 && positionals.first == "set") {
@@ -137,7 +185,18 @@ struct AmphoraCli {
                 sigHex: sigHex,
                 wasmPath: wasmPath,
                 transcriptPath: transcriptPath,
-                trustKeys: trustKeys
+                recordTranscriptPath: recordTranscriptPath,
+                trustKeys: trustKeys,
+                localeTag: localeTag,
+                pageToken: pageToken,
+                pageSize: pageSize,
+                gameDirPath: gameDirPath,
+                partDirPath: partDirPath,
+                variantId: variantId,
+                opIdOverride: opIdOverride,
+                apiBaseOverride: apiBaseOverride,
+                allowLoopback: allowLoopback,
+                concurrency: concurrency
             )
             return
         }
@@ -368,15 +427,26 @@ struct AmphoraCli {
         sigHex: String?,
         wasmPath: String?,
         transcriptPath: String?,
-        trustKeys: [String]
+        recordTranscriptPath: String?,
+        trustKeys: [String],
+        localeTag: String,
+        pageToken: String?,
+        pageSize: UInt32,
+        gameDirPath: String?,
+        partDirPath: String?,
+        variantId: String,
+        opIdOverride: String?,
+        apiBaseOverride: String?,
+        allowLoopback: Bool,
+        concurrency: UInt32
     ) throws {
         guard let sub = positionals.first else {
-            throw CliError("Missing plugin subcommand (list|install|replay)")
+            throw CliError("Missing plugin subcommand (list|install|remove|status|games|feed|search|detail|install-game|replay)")
         }
         switch sub {
         case "list":
             guard let dataDirPath else { throw CliError("plugin list requires --data-dir") }
-            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true))
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
             defer { host.close() }
             let installed = try host.listInstalled()
             print("count=\(installed.count)")
@@ -389,16 +459,191 @@ struct AmphoraCli {
                 throw CliError("plugin install requires --data-dir, --manifest, --sig, and --wasm")
             }
             let manifestJson = try String(contentsOfFile: manifestPath, encoding: .utf8)
+            let resolvedSig: String
+            if FileManager.default.fileExists(atPath: sigHex) {
+                resolvedSig = try String(contentsOfFile: sigHex, encoding: .utf8)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                resolvedSig = sigHex.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             let wasmBytes = try Data(contentsOf: URL(fileURLWithPath: wasmPath))
-            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true))
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
             defer { host.close() }
             let summary = try host.installPackage(
                 manifestJson: manifestJson,
-                signatureHex: sigHex,
+                signatureHex: resolvedSig,
                 wasmBytes: wasmBytes,
                 trustedPublicKeysHex: trustKeys
             )
             print("installed=\(summary.pluginId) version=\(summary.version) wasmBytes=\(summary.wasmSize)")
+
+        case "remove":
+            guard let dataDirPath, positionals.count >= 2 else {
+                throw CliError("plugin remove requires --data-dir and <plugin-id>")
+            }
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
+            defer { host.close() }
+            try host.removePlugin(pluginId: positionals[1], vault: InMemoryPluginSecretVault())
+            print("removed=\(positionals[1])")
+
+        case "status":
+            guard let dataDirPath, positionals.count >= 2 else {
+                throw CliError("plugin status requires --data-dir and <plugin-id>")
+            }
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
+            defer { host.close() }
+            let session = try host.openSession(
+                pluginId: positionals[1],
+                locale: localeTag,
+                apiBaseOverride: apiBaseOverride,
+                recordTranscript: recordTranscriptPath != nil,
+                vault: InMemoryPluginSecretVault()
+            )
+            let st = session.status()
+            let feeds = st.feeds.map { "\($0.id):\($0.label)" }.joined(separator: ",")
+            print("ready=\(st.ready) caps=\(st.capabilities) account=\(st.accountName ?? "-") feeds=\(feeds)")
+            try writeTranscriptIfRequested(session: session, path: recordTranscriptPath)
+
+        case "games":
+            guard let dataDirPath, positionals.count >= 2 else {
+                throw CliError("plugin games requires --data-dir and <plugin-id>")
+            }
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
+            defer { host.close() }
+            let session = try host.openSession(
+                pluginId: positionals[1],
+                locale: localeTag,
+                apiBaseOverride: apiBaseOverride,
+                recordTranscript: recordTranscriptPath != nil,
+                vault: InMemoryPluginSecretVault()
+            )
+            let page = try session.listGames(pageToken: pageToken, pageSize: pageSize, cancel: CancelToken())
+            printCatalogPage(page)
+            try writeTranscriptIfRequested(session: session, path: recordTranscriptPath)
+
+        case "feed":
+            guard let dataDirPath, positionals.count >= 3 else {
+                throw CliError("plugin feed requires --data-dir, <plugin-id>, and <feed-id>")
+            }
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
+            defer { host.close() }
+            let session = try host.openSession(
+                pluginId: positionals[1],
+                locale: localeTag,
+                apiBaseOverride: apiBaseOverride,
+                recordTranscript: recordTranscriptPath != nil,
+                vault: InMemoryPluginSecretVault()
+            )
+            let page = try session.listFeedGames(
+                feedId: positionals[2],
+                pageToken: pageToken,
+                pageSize: pageSize,
+                cancel: CancelToken()
+            )
+            printCatalogPage(page)
+            try writeTranscriptIfRequested(session: session, path: recordTranscriptPath)
+
+        case "search":
+            guard let dataDirPath, positionals.count >= 3 else {
+                throw CliError("plugin search requires --data-dir, <plugin-id>, and <query>")
+            }
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
+            defer { host.close() }
+            let session = try host.openSession(
+                pluginId: positionals[1],
+                locale: localeTag,
+                apiBaseOverride: apiBaseOverride,
+                recordTranscript: recordTranscriptPath != nil,
+                vault: InMemoryPluginSecretVault()
+            )
+            let page = try session.searchGames(
+                query: positionals[2],
+                pageToken: pageToken,
+                pageSize: pageSize,
+                cancel: CancelToken()
+            )
+            printCatalogPage(page)
+            try writeTranscriptIfRequested(session: session, path: recordTranscriptPath)
+
+        case "detail":
+            guard let dataDirPath, positionals.count >= 3 else {
+                throw CliError("plugin detail requires --data-dir, <plugin-id>, and <source-game-id>")
+            }
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
+            defer { host.close() }
+            let session = try host.openSession(
+                pluginId: positionals[1],
+                locale: localeTag,
+                apiBaseOverride: apiBaseOverride,
+                recordTranscript: recordTranscriptPath != nil,
+                vault: InMemoryPluginSecretVault()
+            )
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            guard let g = try session.getGame(sourceGameId: positionals[2], cancel: CancelToken()) else {
+                print("found=false")
+                try writeTranscriptIfRequested(session: session, path: recordTranscriptPath)
+                return
+            }
+            let elapsedMs = (DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000
+            let stats = session.stats()
+            print("found=true id=\(g.sourceGameId) title=\(g.title) dev=\(g.developer ?? "-") size=\(g.sizeBytes) unsupported=\(g.unsupportedReason ?? "-") variants=\(g.variants.count) elapsedMs=\(elapsedMs) calls=\(stats.calls) fuel=\(stats.totalFuelUsed)")
+            for v in g.variants {
+                print("  variant\tid=\(v.id)\tdefault=\(v.isDefault)\tsize=\(v.sizeBytes)\tbuild=\(v.buildToken)\tlabel=\(v.label)")
+            }
+            try writeTranscriptIfRequested(session: session, path: recordTranscriptPath)
+
+        case "install-game":
+            guard let dataDirPath, let gameDirPath, positionals.count >= 3 else {
+                throw CliError("plugin install-game requires --data-dir, --game-dir, <plugin-id>, and <source-game-id>")
+            }
+            let resolvedPartDir = partDirPath ?? URL(fileURLWithPath: dataDirPath, isDirectory: true).appendingPathComponent("parts").path
+            let host = MacPluginHost(dataDir: URL(fileURLWithPath: dataDirPath, isDirectory: true), allowLoopbackTest: allowLoopback)
+            defer { host.close() }
+            let session = try host.openSession(
+                pluginId: positionals[1],
+                locale: localeTag,
+                apiBaseOverride: apiBaseOverride,
+                recordTranscript: recordTranscriptPath != nil,
+                vault: InMemoryPluginSecretVault()
+            )
+            let observer = CliTransferObserver()
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            let outcome: WasmInstallOutcome
+            do {
+                outcome = try session.installGame(
+                    req: WasmInstallRequest(
+                        opId: opIdOverride,
+                        sourceGameId: positionals[2],
+                        variantId: variantId,
+                        gameDir: gameDirPath,
+                        partDir: resolvedPartDir,
+                        installedToken: nil,
+                        verify: false,
+                        allowMetered: true,
+                        limits: TransferLimits(
+                            maxConcurrency: concurrency,
+                            maxAttempts: 8,
+                            baseBackoffMs: 400,
+                            maxBackoffMs: 8_000,
+                            maxBytesPerSec: 0,
+                            minFreeBytes: 0,
+                            availableBytes: nil
+                        )
+                    ),
+                    observer: observer,
+                    cancel: CancelToken()
+                )
+            } catch {
+                try? writeTranscriptIfRequested(session: session, path: recordTranscriptPath)
+                throw error
+            }
+            let elapsedMs = (DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000
+            let stats = session.stats()
+            print("installed op=\(outcome.opId) game=\(outcome.sourceGameId) variant=\(outcome.variantId) build=\(outcome.buildToken) bytes=\(outcome.sizeBytes) targets=\(outcome.launchTargets.count) elapsedMs=\(elapsedMs) calls=\(stats.calls) fuel=\(stats.totalFuelUsed)")
+            for t in outcome.launchTargets {
+                print("  target\tprimary=\(t.primary)\texe=\(t.exeRelPath)\tcwd=\(t.workingDirRel ?? "-")\tlabel=\(t.label)")
+            }
+            try writeTranscriptIfRequested(session: session, path: recordTranscriptPath)
 
         case "replay":
             guard let wasmPath, let transcriptPath else {
@@ -419,6 +664,22 @@ struct AmphoraCli {
         }
     }
 
+    private static func printCatalogPage(_ page: PluginCatalogPage) {
+        print("count=\(page.games.count) next=\(page.nextPageToken ?? "-")")
+        for g in page.games {
+            print("\(g.sourceGameId)\t\(g.title)\tprice=\(g.priceLabel ?? "free")\town=\(g.owned)\tunsupported=\(g.unsupportedReason ?? "-")")
+        }
+    }
+
+    private static func writeTranscriptIfRequested(session: WasmPluginSession, path: String?) throws {
+        guard let path else { return }
+        let json = try session.exportTranscriptJson()
+        let url = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: url, options: .atomic)
+        fputs("transcript written: \(path) (\(json.utf8.count) bytes)\n", stderr)
+    }
+
     private static func sourceLabel(_ source: ValueSource) -> String {
         switch source {
         case .default: return "default"
@@ -435,6 +696,45 @@ struct AmphoraCli {
         case let .needsComponent(component): return "needs_\(componentSlug(component: component))"
         case .planned: return "planned"
         }
+    }
+}
+
+private final class CliTransferObserver: TransferObserver, @unchecked Sendable {
+    private let lock = NSLock()
+    private let startedNs = DispatchTime.now().uptimeNanoseconds
+    private var lastLogNs: UInt64 = 0
+
+    func onProgress(progress: TransferProgress) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        lock.lock()
+        let shouldLog = now - lastLogNs >= 1_000_000_000
+        if shouldLog {
+            lastLogNs = now
+        }
+        lock.unlock()
+        guard shouldLog else { return }
+        let elapsedSec = max(Double(now - startedNs) / 1e9, 0.001)
+        let mib = Double(progress.bytesDone) / (1024.0 * 1024.0)
+        let totalMib = Double(progress.bytesTotal) / (1024.0 * 1024.0)
+        let speed = mib / elapsedSec
+        fputs(
+            String(
+                format: "progress phase=%@ %.1f/%.1f MiB files=%llu/%llu pieces=%llu/%llu avg=%.2f MiB/s\n",
+                String(describing: progress.phase),
+                mib,
+                totalMib,
+                progress.filesDone,
+                progress.filesTotal,
+                progress.piecesDone,
+                progress.piecesTotal,
+                speed
+            ),
+            stderr
+        )
+    }
+
+    func onSourceAuthExpired(sourceId: String) -> TransferSource? {
+        nil
     }
 }
 

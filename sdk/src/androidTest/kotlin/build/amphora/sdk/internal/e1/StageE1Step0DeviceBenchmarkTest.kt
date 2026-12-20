@@ -349,6 +349,7 @@ class StageE1Step0DeviceBenchmarkTest {
                 http = noopHttp,
                 vault = vault,
                 fetcher = noopFetcher,
+                workRunner = build.amphora.sdk.internal.plugin.JvmPluginWorkRunner(),
             )
         val cancel = CancelToken()
 

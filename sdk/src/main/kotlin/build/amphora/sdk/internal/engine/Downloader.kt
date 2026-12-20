@@ -221,10 +221,12 @@ internal class OkHttpByteFetcher(
                     .url(currentUrl)
                     .get()
                     .header("User-Agent", userAgent)
-                    .header("Accept-Encoding", "identity")
             for (header in headers) {
+                val lower = header.name.lowercase(Locale.US)
+                if (lower in FORBIDDEN_TRANSFER_HEADERS) continue
                 reqBuilder.header(header.name, header.value)
             }
+            reqBuilder.header("Accept-Encoding", "identity")
             request.range?.let { range ->
                 val end = range.endInclusive?.toString().orEmpty()
                 reqBuilder.header("Range", "bytes=${range.start}-$end")
@@ -339,6 +341,22 @@ internal class OkHttpByteFetcher(
         const val COALESCE_BUFFER_BYTES = 256 * 1024
         const val MAX_REDIRECTS = 5
         val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
+        private val FORBIDDEN_TRANSFER_HEADERS =
+            setOf(
+                "host",
+                "connection",
+                "keep-alive",
+                "transfer-encoding",
+                "te",
+                "trailer",
+                "upgrade",
+                "content-length",
+                "proxy-authorization",
+                "proxy-connection",
+                "proxy-authenticate",
+                "accept-encoding",
+                "range",
+            )
 
         fun validateTransferUrl(
             rawUrl: String,

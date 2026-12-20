@@ -6,8 +6,8 @@
 //!
 //! Provides:
 //! - Lock-free concurrent positional writes (`write_all_at`) into per-file staging `.part` files
-//! - Serialized crash-safe checkpoints that `sync_data()` dirty `.part` files BEFORE advancing
-//!   `checkpoint.json` and bind reuse to a SHA-256 manifest fingerprint
+//! - Serialized crash-safe atomic checkpoints bound to a SHA-256 manifest fingerprint
+//!   (batched by piece count, byte volume, and interval to avoid per-file fsync storms)
 //! - Weighted source rotation, failover, and deduplicated `403` credential refresh
 //! - Native 5-stage decode pipeline (decrypt → unwrap → decompress → checksum)
 //! - Whole-file verification (clearing poisoned state on mismatch) and case-insensitive atomic commit
@@ -37,7 +37,10 @@ use crate::transfer::stream::{
 };
 
 const CHECKPOINT_FLUSH_PIECES: u64 = 24;
-const CHECKPOINT_FLUSH_INTERVAL: Duration = Duration::from_secs(4);
+const CHECKPOINT_FLUSH_BYTES: u64 = 4 * 1024 * 1024;
+const CHECKPOINT_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
+/// Cooldown applied to a failing source when healthy alternatives exist.
+const SOURCE_COOLDOWN: Duration = Duration::from_secs(30);
 const MAX_AUTH_REFRESHES_PER_SOURCE: u32 = 2;
 static CHECKPOINT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -68,12 +71,15 @@ struct SchedulerState {
     sources: Vec<TransferSource>,
     source_generations: Vec<u32>,
     auth_refreshes: Vec<u32>,
+    source_demoted_until: Vec<Option<Instant>>,
     next_source_rr: usize,
     queue: VecDeque<PieceTask>,
     committed_files: Vec<bool>,
+    committed_rel_paths: Vec<Option<String>>,
     done_pieces: Vec<Vec<bool>>,
     remaining_per_file: Vec<usize>,
     bytes_done: u64,
+    bytes_downloaded: u64,
     bytes_total: u64,
     pieces_done: u64,
     pieces_total: u64,
@@ -82,6 +88,7 @@ struct SchedulerState {
     files_done: u64,
     files_total: u64,
     since_checkpoint: u64,
+    since_checkpoint_bytes: u64,
     last_checkpoint_at: Instant,
     fatal_error: Option<TransferError>,
 }
@@ -91,6 +98,13 @@ struct SchedulerState {
 #[derive(Default)]
 struct DirCaseCache {
     entries: HashMap<PathBuf, HashMap<String, String>>,
+}
+
+/// Internal completion stats returned to `plugin::runtime` alongside actual committed on-disk paths.
+pub(crate) struct TransferFinishStats {
+    pub summary: TransferSummary,
+    pub bytes_downloaded: u64,
+    pub committed_files: Vec<(String, u64)>,
 }
 
 /// Multi-worker crash-resumable chunked transfer session.
@@ -174,6 +188,10 @@ impl TransferSession {
                 continue;
             }
             if file.pieces.is_empty() {
+                if file.whole_check.is_some() {
+                    // Sparse all-zero file verified by whole-file digest.
+                    continue;
+                }
                 return Err(TransferError::InvalidSpec {
                     reason: format!("non-empty file '{}' ({} B) must declare pieces", file.rel_path, file.size),
                 });
@@ -224,24 +242,26 @@ impl TransferSession {
                 spans.push((piece.file_offset, end));
             }
 
-            // Require non-overlapping pieces that completely cover [0..file.size) so concurrent
-            // positional writes cannot race and no uninitialized zero holes remain.
+            // Always reject overlapping pieces so concurrent positional writes cannot race.
+            // Require contiguous coverage [0..file.size) when no whole_check is supplied;
+            // when whole_check is present, sparse zero-filled gaps are allowed and verified by digest.
             spans.sort_unstable();
             let mut cursor = 0u64;
+            let require_contiguous = file.whole_check.is_none();
             for (start, end) in spans {
                 if start < cursor {
                     return Err(TransferError::InvalidSpec {
                         reason: format!("overlapping piece at offset {start} in '{}'", file.rel_path),
                     });
                 }
-                if start > cursor {
+                if require_contiguous && start > cursor {
                     return Err(TransferError::InvalidSpec {
                         reason: format!("uncovered byte gap [{cursor}..{start}) in '{}'", file.rel_path),
                     });
                 }
                 cursor = end;
             }
-            if cursor != file.size {
+            if require_contiguous && cursor != file.size {
                 return Err(TransferError::InvalidSpec {
                     reason: format!("pieces cover {cursor} bytes of {} in '{}'", file.size, file.rel_path),
                 });
@@ -260,6 +280,7 @@ impl TransferSession {
 
         let loaded_cp = load_matching_checkpoint(&checkpoint_path, &spec, &spec_fingerprint);
         let mut committed_files = vec![false; spec.files.len()];
+        let mut committed_rel_paths = vec![None; spec.files.len()];
         let mut done_pieces: Vec<Vec<bool>> = spec.files.iter().map(|f| vec![false; f.pieces.len()]).collect();
         let mut remaining_per_file: Vec<usize> = spec.files.iter().map(|f| f.pieces.len()).collect();
         let mut queue = VecDeque::new();
@@ -280,9 +301,37 @@ impl TransferSession {
         for &file_idx in &file_order {
             let file = &spec.files[file_idx];
             let rel = &normalized_paths[file_idx];
-            if committed_bits.as_ref().is_some_and(|bits| bit_is_set(bits, file_idx))
-                && existing_committed_matches(&dest_dir, rel, file.size, &mut dir_cache)
-            {
+            let existing_entry = find_existing_committed(&dest_dir, rel, file.size, &mut dir_cache);
+            let mut already_committed =
+                committed_bits.as_ref().is_some_and(|bits| bit_is_set(bits, file_idx)) && existing_entry.is_some();
+            if !already_committed && let Some((ref disk_path, _)) = existing_entry {
+                if file.size == 0 {
+                    already_committed = true;
+                } else if let Some(check) = &file.whole_check
+                    && let Ok(f) = File::open(disk_path)
+                {
+                    match verify_reader_check(f, check, &cancel) {
+                        Ok(hashed_len) if hashed_len == file.size => {
+                            already_committed = true;
+                        }
+                        Err(TransferError::Cancelled) => return Err(TransferError::Cancelled),
+                        _ => {}
+                    }
+                }
+            }
+            if already_committed {
+                if let Some((ref disk_path, ref actual_rel)) = existing_entry {
+                    if file.executable
+                        && let Ok(meta) = fs::metadata(disk_path)
+                    {
+                        let mut perms = meta.permissions();
+                        if (perms.mode() & 0o100) == 0 {
+                            perms.set_mode(0o700);
+                            let _ = fs::set_permissions(disk_path, perms);
+                        }
+                    }
+                    committed_rel_paths[file_idx] = Some(actual_rel.clone());
+                }
                 committed_files[file_idx] = true;
                 done_pieces[file_idx].fill(true);
                 remaining_per_file[file_idx] = 0;
@@ -363,12 +412,15 @@ impl TransferSession {
                 sources,
                 source_generations: vec![0; source_count],
                 auth_refreshes: vec![0; source_count],
+                source_demoted_until: vec![None; source_count],
                 next_source_rr: 0,
                 queue,
                 committed_files,
+                committed_rel_paths,
                 done_pieces,
                 remaining_per_file,
                 bytes_done,
+                bytes_downloaded: 0,
                 bytes_total,
                 pieces_done,
                 pieces_total,
@@ -377,6 +429,7 @@ impl TransferSession {
                 files_done,
                 files_total,
                 since_checkpoint: 0,
+                since_checkpoint_bytes: 0,
                 last_checkpoint_at: Instant::now(),
                 fatal_error: None,
             }),
@@ -390,6 +443,36 @@ impl TransferSession {
         &self,
         fetcher: Box<dyn ByteFetcher>,
         observer: Box<dyn TransferObserver>,
+    ) -> Result<(), TransferError> {
+        self.run_worker_ref(fetcher.as_ref(), observer.as_ref())
+    }
+
+    /// Commits any remaining 0-piece / ready files, verifies completion, removes
+    /// staging & checkpoint artifacts, and returns the transfer summary.
+    pub fn finish(&self) -> Result<TransferSummary, TransferError> {
+        self.finish_with_stats().map(|stats| stats.summary)
+    }
+
+    /// Returns a live progress snapshot without blocking active workers.
+    pub fn progress(&self) -> TransferProgress {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        TransferProgress {
+            phase: TransferPhase::Downloading,
+            bytes_done: st.bytes_done,
+            bytes_total: st.bytes_total,
+            pieces_done: st.pieces_done,
+            pieces_total: st.pieces_total,
+            files_done: st.files_done,
+            files_total: st.files_total,
+        }
+    }
+}
+
+impl TransferSession {
+    pub(crate) fn run_worker_ref(
+        &self,
+        fetcher: &dyn ByteFetcher,
+        observer: &dyn TransferObserver,
     ) -> Result<(), TransferError> {
         let max_attempts = self.spec.limits.max_attempts.max(1);
 
@@ -406,7 +489,17 @@ impl TransferSession {
                 }
                 match st.queue.pop_front() {
                     Some(task) => {
-                        let sidx = task.preferred_source_idx % st.sources.len();
+                        let source_len = st.sources.len();
+                        let start = task.preferred_source_idx % source_len;
+                        let now = Instant::now();
+                        let mut sidx = start;
+                        for offset in 0..source_len {
+                            let cand = (start + offset) % source_len;
+                            if st.source_demoted_until[cand].is_none_or(|until| until <= now) {
+                                sidx = cand;
+                                break;
+                            }
+                        }
                         let src = st.sources[sidx].clone();
                         let sgen = st.source_generations[sidx];
                         Some((task, sidx, src, sgen))
@@ -468,6 +561,7 @@ impl TransferSession {
 
                     let (progress, should_commit_file, should_flush_cp) = {
                         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.source_demoted_until[sidx] = None;
                         if !st.done_pieces[task.file_idx][task.piece_idx] {
                             st.done_pieces[task.file_idx][task.piece_idx] = true;
                             st.remaining_per_file[task.file_idx] =
@@ -475,7 +569,9 @@ impl TransferSession {
                             st.pieces_done += 1;
                             st.pieces_downloaded += 1;
                             st.bytes_done = st.bytes_done.saturating_add(plain.len() as u64);
+                            st.bytes_downloaded = st.bytes_downloaded.saturating_add(plain.len() as u64);
                             st.since_checkpoint += 1;
+                            st.since_checkpoint_bytes = st.since_checkpoint_bytes.saturating_add(plain.len() as u64);
                         }
                         let ready_to_commit =
                             st.remaining_per_file[task.file_idx] == 0 && !st.committed_files[task.file_idx];
@@ -489,15 +585,17 @@ impl TransferSession {
                             files_total: st.files_total,
                         };
                         let flush = st.since_checkpoint >= CHECKPOINT_FLUSH_PIECES
+                            || st.since_checkpoint_bytes >= CHECKPOINT_FLUSH_BYTES
                             || st.last_checkpoint_at.elapsed() >= CHECKPOINT_FLUSH_INTERVAL;
                         if flush {
                             st.since_checkpoint = 0;
+                            st.since_checkpoint_bytes = 0;
                             st.last_checkpoint_at = Instant::now();
                         }
                         (progress, ready_to_commit, flush)
                     };
 
-                    if should_commit_file && let Err(err) = self.commit_file(task.file_idx, observer.as_ref()) {
+                    if should_commit_file && let Err(err) = self.commit_file(task.file_idx, observer) {
                         self.record_fatal(err.clone());
                         return Err(err);
                     }
@@ -516,7 +614,7 @@ impl TransferSession {
                 }
                 Err(err) => {
                     if let TransferError::HttpStatus { status: 401 | 403, .. } = &err {
-                        let refreshed = self.try_refresh_source(sidx, sgen, observer.as_ref())?;
+                        let refreshed = self.try_refresh_source(sidx, sgen, observer)?;
                         if refreshed {
                             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                             st.queue.push_front(task);
@@ -573,19 +671,47 @@ impl TransferSession {
 
                     task.attempts += 1;
                     if retryable && task.attempts < max_attempts {
-                        let backoff = compute_backoff(
-                            self.spec.limits.base_backoff_ms,
-                            self.spec.limits.max_backoff_ms,
-                            task.attempts - 1,
-                        );
-                        if let Err(cancel_err) = interruptible_sleep(backoff, &self.cancel) {
-                            self.flush_checkpoint_durable();
-                            return Err(cancel_err);
+                        let (should_sleep, next_sidx) = {
+                            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                            let source_len = st.sources.len();
+                            let now = Instant::now();
+                            if source_len > 1
+                                && matches!(
+                                    err,
+                                    TransferError::Io { .. }
+                                        | TransferError::HttpStatus { status: 401 | 403 | 404 | 408 | 500..=599, .. }
+                                        | TransferError::IncompleteTransfer { .. }
+                                        | TransferError::ChecksumMismatch { .. }
+                                        | TransferError::DecompressFailed { .. }
+                                )
+                            {
+                                st.source_demoted_until[sidx] = Some(now + SOURCE_COOLDOWN);
+                            }
+                            let mut healthy_alt = None;
+                            for offset in 1..source_len {
+                                let cand = (sidx + offset) % source_len;
+                                if st.source_demoted_until[cand].is_none_or(|until| until <= now) {
+                                    healthy_alt = Some(cand);
+                                    break;
+                                }
+                            }
+                            let next = healthy_alt.unwrap_or((sidx + 1) % source_len);
+                            st.next_source_rr = (next + 1) % source_len;
+                            (healthy_alt.is_none() || task.attempts > 2, next)
+                        };
+                        if should_sleep {
+                            let backoff = compute_backoff(
+                                self.spec.limits.base_backoff_ms,
+                                self.spec.limits.max_backoff_ms,
+                                task.attempts - 1,
+                            );
+                            if let Err(cancel_err) = interruptible_sleep(backoff, &self.cancel) {
+                                self.flush_checkpoint_durable();
+                                return Err(cancel_err);
+                            }
                         }
                         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                        let source_len = st.sources.len();
-                        task.preferred_source_idx = (sidx + 1) % source_len;
-                        st.next_source_rr = (st.next_source_rr + 1) % source_len;
+                        task.preferred_source_idx = next_sidx;
                         st.queue.push_back(task);
                         continue;
                     }
@@ -601,9 +727,7 @@ impl TransferSession {
         Ok(())
     }
 
-    /// Commits any remaining 0-piece / ready files, verifies completion, removes
-    /// staging & checkpoint artifacts, and returns the transfer summary.
-    pub fn finish(&self) -> Result<TransferSummary, TransferError> {
+    pub(crate) fn finish_with_stats(&self) -> Result<TransferFinishStats, TransferError> {
         if self.cancel.is_cancelled() {
             self.flush_checkpoint_durable();
             return Err(TransferError::Cancelled);
@@ -627,7 +751,7 @@ impl TransferSession {
             }
         }
 
-        let summary = {
+        let (summary, bytes_downloaded, committed_files) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(err) = &st.fatal_error {
                 return Err(err.clone());
@@ -635,35 +759,34 @@ impl TransferSession {
             if st.files_done != st.files_total {
                 return Err(TransferError::IncompleteTransfer { expected: st.files_total, actual: st.files_done });
             }
-            TransferSummary {
-                files: st.files_done,
-                bytes: st.bytes_total,
-                pieces_reused: st.pieces_reused,
-                pieces_downloaded: st.pieces_downloaded,
-            }
+            let mut files: Vec<(String, u64)> = self
+                .spec
+                .files
+                .iter()
+                .enumerate()
+                .map(|(idx, f)| {
+                    let actual_rel =
+                        st.committed_rel_paths[idx].clone().unwrap_or_else(|| self.normalized_paths[idx].clone());
+                    (actual_rel, f.size)
+                })
+                .collect();
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            (
+                TransferSummary {
+                    files: st.files_done,
+                    bytes: st.bytes_total,
+                    pieces_reused: st.pieces_reused,
+                    pieces_downloaded: st.pieces_downloaded,
+                },
+                st.bytes_downloaded,
+                files,
+            )
         };
 
         let _ = remove_tree_best_effort(&self.staging_dir);
         let _ = fs::remove_file(&self.checkpoint_path);
-        Ok(summary)
+        Ok(TransferFinishStats { summary, bytes_downloaded, committed_files })
     }
-
-    /// Returns a live progress snapshot without blocking active workers.
-    pub fn progress(&self) -> TransferProgress {
-        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        TransferProgress {
-            phase: TransferPhase::Downloading,
-            bytes_done: st.bytes_done,
-            bytes_total: st.bytes_total,
-            pieces_done: st.pieces_done,
-            pieces_total: st.pieces_total,
-            files_done: st.files_done,
-            files_total: st.files_total,
-        }
-    }
-}
-
-impl TransferSession {
     fn try_refresh_source(
         &self,
         source_idx: usize,
@@ -690,6 +813,7 @@ impl TransferSession {
             st.sources[source_idx] = updated;
             st.source_generations[source_idx] = st.source_generations[source_idx].saturating_add(1);
             st.auth_refreshes[source_idx] += 1;
+            st.source_demoted_until[source_idx] = None;
             return Ok(true);
         }
         Ok(false)
@@ -719,7 +843,17 @@ impl TransferSession {
         let part_path = staging_file_path(&self.staging_dir, file_idx);
 
         if file_spec.pieces.is_empty() {
-            let _ = OpenOptions::new().write(true).create(true).truncate(true).open(&part_path)?;
+            let f = OpenOptions::new().write(true).create(true).truncate(true).open(&part_path)?;
+            if file_spec.size > 0 {
+                f.set_len(file_spec.size)?;
+            }
+        } else if file_spec.pieces.len() == 1 {
+            // Ensure sparse trailing zero-run bytes exist before whole-file verification.
+            let meta = fs::metadata(&part_path)?;
+            if meta.len() < file_spec.size {
+                let f = OpenOptions::new().write(true).open(&part_path)?;
+                f.set_len(file_spec.size)?;
+            }
         }
 
         if let Some(check) = &file_spec.whole_check {
@@ -748,9 +882,9 @@ impl TransferSession {
             fs::set_permissions(&part_path, perms)?;
         }
 
-        {
+        let actual_rel = {
             let mut dir_cache = self.commit_fs_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let target_path = resolve_case_insensitive_target(&self.dest_dir, rel, &mut dir_cache)?;
+            let (target_path, actual_rel) = resolve_case_insensitive_target(&self.dest_dir, rel, &mut dir_cache)?;
             if fs::rename(&part_path, &target_path).is_err() {
                 let parent = target_path.parent().unwrap_or(&self.dest_dir);
                 let seq = CHECKPOINT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -777,13 +911,20 @@ impl TransferSession {
             {
                 dir_cache.record(parent, name);
             }
-        }
+            actual_rel
+        };
 
+        let pieces_plain_sum: u64 = file_spec.pieces.iter().map(|p| u64::from(p.plain_len)).sum();
+        let implicit_zero_bytes = file_spec.size.saturating_sub(pieces_plain_sum);
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if !st.committed_files[file_idx] {
                 st.committed_files[file_idx] = true;
+                st.committed_rel_paths[file_idx] = Some(actual_rel);
                 st.files_done += 1;
+                if implicit_zero_bytes > 0 {
+                    st.bytes_done = st.bytes_done.saturating_add(implicit_zero_bytes).min(st.bytes_total);
+                }
             }
         }
         Ok(())
@@ -797,6 +938,7 @@ impl TransferSession {
             st.remaining_per_file[file_idx] = st.done_pieces[file_idx].len();
             st.pieces_done = st.pieces_done.saturating_sub(cleared);
             st.since_checkpoint = 0;
+            st.since_checkpoint_bytes = 0;
         }
         self.flush_checkpoint_durable();
     }
@@ -815,6 +957,7 @@ impl TransferSession {
         let doc = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.since_checkpoint = 0;
+            st.since_checkpoint_bytes = 0;
             st.last_checkpoint_at = Instant::now();
             build_checkpoint_doc(&self.spec, &self.spec_fingerprint, &st)
         };
@@ -901,21 +1044,29 @@ impl DirCaseCache {
 /// Resolves a normalized relative path inside `root` preserving case on creation
 /// while matching existing directories/files case-insensitively via cached lookups.
 /// Rejects symlinks.
-fn resolve_case_insensitive_target(root: &Path, rel: &str, cache: &mut DirCaseCache) -> Result<PathBuf, TransferError> {
+fn resolve_case_insensitive_target(
+    root: &Path,
+    rel: &str,
+    cache: &mut DirCaseCache,
+) -> Result<(PathBuf, String), TransferError> {
     let parts: Vec<&str> = rel.split('/').collect();
     let (dirs, file_name) = parts.split_at(parts.len() - 1);
     let mut cur = root.to_path_buf();
+    let mut actual_segs: Vec<String> = Vec::with_capacity(parts.len());
 
     for &seg in dirs {
         let matched = cache.find(&cur, seg)?;
-        let next = match matched {
-            Some(existing) => existing,
+        let (next, actual_name) = match matched {
+            Some(existing) => {
+                let name = existing.file_name().and_then(|n| n.to_str()).unwrap_or(seg).to_owned();
+                (existing, name)
+            }
             None => {
                 let created = cur.join(seg);
                 fs::DirBuilder::new().mode(0o700).create(&created)?;
                 cache.record(&cur, seg);
                 cache.entries.entry(created.clone()).or_default();
-                created
+                (created, seg.to_owned())
             }
         };
         let meta = fs::symlink_metadata(&next)?;
@@ -926,10 +1077,11 @@ fn resolve_case_insensitive_target(root: &Path, rel: &str, cache: &mut DirCaseCa
             });
         }
         cur = next;
+        actual_segs.push(actual_name);
     }
 
     let leaf = file_name[0];
-    let target = match cache.find(&cur, leaf)? {
+    let (target, actual_leaf) = match cache.find(&cur, leaf)? {
         Some(existing) => {
             let meta = fs::symlink_metadata(&existing)?;
             if meta.file_type().is_symlink() || meta.is_dir() {
@@ -938,24 +1090,45 @@ fn resolve_case_insensitive_target(root: &Path, rel: &str, cache: &mut DirCaseCa
                     reason: "target path collides with symlink or directory".to_owned(),
                 });
             }
-            existing
+            let name = existing.file_name().and_then(|n| n.to_str()).unwrap_or(leaf).to_owned();
+            (existing, name)
         }
-        None => cur.join(leaf),
+        None => (cur.join(leaf), leaf.to_owned()),
     };
-    Ok(target)
+    actual_segs.push(actual_leaf);
+    Ok((target, actual_segs.join("/")))
 }
 
-fn existing_committed_matches(dest_dir: &Path, rel: &str, expected_size: u64, cache: &mut DirCaseCache) -> bool {
+fn find_existing_committed(
+    dest_dir: &Path,
+    rel: &str,
+    expected_size: u64,
+    cache: &mut DirCaseCache,
+) -> Option<(PathBuf, String)> {
     let mut cur = dest_dir.to_path_buf();
-    for seg in rel.split('/') {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut actual_segs: Vec<String> = Vec::with_capacity(parts.len());
+    for (idx, seg) in parts.iter().enumerate() {
         match cache.find(&cur, seg) {
-            Ok(Some(next)) => cur = next,
-            _ => return false,
+            Ok(Some(next)) => {
+                let meta = fs::symlink_metadata(&next).ok()?;
+                if meta.file_type().is_symlink() {
+                    return None;
+                }
+                if idx + 1 < parts.len() && !meta.is_dir() {
+                    return None;
+                }
+                let name = next.file_name().and_then(|n| n.to_str()).unwrap_or(seg).to_owned();
+                actual_segs.push(name);
+                cur = next;
+            }
+            _ => return None,
         }
     }
-    fs::symlink_metadata(&cur)
+    let ok = fs::symlink_metadata(&cur)
         .map(|m| !m.file_type().is_symlink() && m.is_file() && m.len() == expected_size)
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if ok { Some((cur, actual_segs.join("/"))) } else { None }
 }
 
 fn pack_bitset_hex(flags: &[bool]) -> String {

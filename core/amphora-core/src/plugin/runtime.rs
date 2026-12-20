@@ -1,7 +1,7 @@
 //! Host-driven Wasm plugin runtime, session orchestrator, Stage T `ArchiveJob`
 //! bridge, and deterministic offline transcript record/replay.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,8 +11,8 @@ use amphora_plugin_proto::{
     ArchiveFormatKind, AuthSubmittedEvent, CancelOperationEvent, ErrorCode, GetGameEvent, HOST_PROTOCOL_VERSION,
     InitEvent, InstalledFile, KeyValue, KvValueEvent, ListFeedGamesEvent, ListGamesEvent, PluginEffectBatch,
     PluginEffectPayload, PluginEvent, PluginEventPayload, PluginGame, PluginLaunchTarget, RunArchiveJobEffect,
-    SearchGamesEvent, SecretStatusEvent, SecretValueEvent, SignOutEvent, SourceAuthExpiredEvent, StartAuthEvent,
-    StartInstallEvent, TransferDoneEvent,
+    RunTransferJobEffect, SearchGamesEvent, SecretStatusEvent, SecretValueEvent, SignOutEvent, SourceAuthExpiredEvent,
+    StartAuthEvent, StartInstallEvent, TransferDoneEvent,
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
@@ -27,23 +27,30 @@ use crate::plugin::manifest::{
 use crate::plugin::sandbox::{WasmPluginInstance, validate_wasm_module};
 use crate::plugin::storage::{PluginOpRecord, PluginOpState, PluginStorage, ScopedKvStore};
 use crate::transfer::archive_job::run_archive_job_internal;
+use crate::transfer::chunk_job::TransferSession;
 use crate::transfer::model::{
-    ArchiveFormat, ArchiveJobSpec, ByteFetcher, DigestAlgorithm, FetchRequest, PieceCheck, TransferError,
-    TransferLimits, TransferObserver, TransferProgress, TransferSource, TransferStreamSink, build_request_url,
+    ArchiveFormat, ArchiveJobSpec, ByteFetcher, DigestAlgorithm, FetchRequest, FileItemSpec, HeaderPair, PieceCheck,
+    PieceContainer, PieceDecrypt, PieceSpec, TransferError, TransferJobSpec, TransferLimits, TransferObserver,
+    TransferProgress, TransferSource, TransferStreamSink, build_request_url,
 };
 
-const MAX_EFFECT_STEPS: usize = 256;
+const MAX_EFFECT_STEPS: usize = 1_024;
+const MAX_TOTAL_EFFECTS: usize = 4_096;
 const MAX_EFFECTS_PER_BATCH: usize = 32;
 const MAX_AUTH_REFRESH_STEPS: usize = 16;
 const MAX_AUTH_REFRESH_EFFECTS: usize = 32;
 const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SECRET_PUT_BYTES: usize = 64 * 1024;
-const MAX_SCANNED_FILES: usize = 8_192;
+const MAX_SCANNED_FILES: usize = 65_536;
+const MAX_TRANSFER_JOB_FILES: usize = 200_000;
+const MAX_TRANSFER_JOB_PIECES: usize = 1_000_000;
+const MAX_TRANSFER_JOB_SOURCES: usize = 32;
+const MAX_TRANSFER_WORKERS: u32 = 24;
 const DEFAULT_ARCHIVE_MAX_FILES: u64 = 50_000;
 const DEFAULT_ARCHIVE_MAX_EXTRACTED: u64 = 64 * 1024 * 1024 * 1024; // 64 GiB cap
 const MIN_ARCHIVE_EXTRACT_HEADROOM: u64 = 256 * 1024 * 1024; // 256 MiB floor when expected_size is small/unknown
 const DEFAULT_HTTP_TIMEOUT_MS: u32 = 8_000;
-const MAX_HTTP_TIMEOUT_MS: u32 = 30_000;
+const MAX_HTTP_TIMEOUT_MS: u32 = 60_000;
 const MAX_OP_ID_LEN: usize = 128;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -84,6 +91,46 @@ impl From<std::io::Error> for PluginRuntimeError {
     fn from(value: std::io::Error) -> Self {
         Self::Io { reason: value.to_string() }
     }
+}
+
+/// Opaque per-job worker unit handed to [`PluginWorkRunner::run_parallel`].
+/// Keeps [`ScopedPluginByteFetcher`] and [`PluginTransferObserverBridge`] sealed
+/// inside `amphora-core` while running worker loops strictly on host-owned threads.
+#[derive(uniffi::Object)]
+pub struct PluginTransferWork {
+    session: Arc<TransferSession>,
+    core: Arc<SessionCore>,
+    observer: Arc<dyn TransferObserver>,
+    first_err: Mutex<Option<TransferError>>,
+}
+
+#[uniffi::export]
+impl PluginTransferWork {
+    /// Executes one transfer worker loop on the calling host thread until the shared
+    /// piece queue drains, cancellation triggers, or a fatal error occurs.
+    pub fn run_worker(&self) {
+        let scoped_fetcher = ScopedPluginByteFetcher {
+            inner: self.core.fetcher.as_ref(),
+            manifest: &self.core.manifest,
+            allow_loopback_test: self.core.allow_loopback_test,
+        };
+        if let Err(err) = self.session.run_worker_ref(&scoped_fetcher, self.observer.as_ref()) {
+            let mut slot = self.first_err.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(err, TransferError::Cancelled) || slot.is_none() {
+                *slot = Some(err);
+            }
+        }
+    }
+}
+
+/// Host-provided worker-pool runner for multi-worker `RunTransferJob` execution
+/// (D20 / Fable §4.3 Shape 2: `amphora-core` never spawns OS threads).
+#[uniffi::export(callback_interface)]
+pub trait PluginWorkRunner: Send + Sync {
+    /// Invokes `work.run_worker()` concurrently on `worker_count` host-owned threads
+    /// (e.g., JVM executor threads on Android, GCD/Foundation threads on macOS)
+    /// and returns once all workers have exited.
+    fn run_parallel(&self, worker_count: u32, work: Arc<PluginTransferWork>);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -429,6 +476,7 @@ impl WasmPluginRuntime {
         http: Box<dyn PluginHttpClient>,
         vault: Box<dyn PluginSecretVault>,
         fetcher: Box<dyn ByteFetcher>,
+        work_runner: Box<dyn PluginWorkRunner>,
     ) -> Result<Arc<WasmPluginSession>, PluginRuntimeError> {
         let PluginSessionConfig { plugin_id, locale, api_base_override, record_transcript } = config;
         if !is_valid_plugin_id(&plugin_id) {
@@ -493,6 +541,7 @@ impl WasmPluginRuntime {
             http: Arc::from(http),
             vault: Arc::from(vault),
             fetcher: Arc::from(fetcher),
+            work_runner: Arc::from(work_runner),
             sandbox: Mutex::new(SandboxCell {
                 instance,
                 kv,
@@ -537,6 +586,7 @@ struct SessionCore {
     http: Arc<dyn PluginHttpClient>,
     vault: Arc<dyn PluginSecretVault>,
     fetcher: Arc<dyn ByteFetcher>,
+    work_runner: Arc<dyn PluginWorkRunner>,
     sandbox: Mutex<SandboxCell>,
     /// Serializes operations on a single `WasmPluginSession` so multi-turn state machines
     /// and recorded transcripts never interleave across threads while `sandbox` itself
@@ -825,6 +875,7 @@ impl WasmPluginSession {
         }));
 
         let mut created_parts: Vec<PathBuf> = Vec::new();
+        let mut created_dirs: Vec<PathBuf> = Vec::new();
         let install_ctx = InstallContext {
             game_dir: game_dir.clone(),
             part_dir,
@@ -834,31 +885,41 @@ impl WasmPluginSession {
             op_record: &mut op_record,
             job_seq: 0,
             created_parts: &mut created_parts,
+            created_dirs: &mut created_dirs,
+            pending_transfer: None,
         };
 
         let result = self.core.drive_operation(&op_id, ev, Some(install_ctx), &cancel);
+        let cleanup_ephemeral = || {
+            if auto_op_id {
+                for part in &created_parts {
+                    let _ = fs::remove_file(part);
+                }
+                for dir in &created_dirs {
+                    let _ = fs::remove_dir_all(dir);
+                }
+            }
+        };
         match result {
             Ok(OpResult::InstallComplete(outcome)) => {
                 let _ = storage.remove_op(&op_id);
                 Ok(outcome)
             }
             Ok(_) => {
+                cleanup_ephemeral();
                 let _ = storage.remove_op(&op_id);
                 Err(PluginRuntimeError::ProtocolError {
                     reason: "StartInstall ended without InstallComplete".to_owned(),
                 })
             }
             Err(PluginRuntimeError::Cancelled) => {
-                // Best-effort notify plugin of cancellation; preserve resumable .part files only for caller-supplied op_id.
-                if auto_op_id {
-                    for part in &created_parts {
-                        let _ = fs::remove_file(part);
-                    }
-                }
+                // Preserve resumable .part/state dirs only for caller-supplied op_id.
+                cleanup_ephemeral();
                 let _ = storage.remove_op(&op_id);
                 Err(PluginRuntimeError::Cancelled)
             }
             Err(err) => {
+                cleanup_ephemeral();
                 let _ = storage.remove_op(&op_id);
                 Err(err)
             }
@@ -924,6 +985,16 @@ pub fn replay_plugin_transcript(
     })
 }
 
+struct PendingTransferBatch {
+    op_id: String,
+    sources: Vec<TransferSource>,
+    seen_source_ids: HashSet<String>,
+    dir_case_by_lower: HashMap<String, String>,
+    files: Vec<FileItemSpec>,
+    file_idx_by_lower: HashMap<String, usize>,
+    total_pieces: usize,
+}
+
 struct InstallContext<'a> {
     game_dir: PathBuf,
     part_dir: PathBuf,
@@ -933,6 +1004,8 @@ struct InstallContext<'a> {
     op_record: &'a mut PluginOpRecord,
     job_seq: u32,
     created_parts: &'a mut Vec<PathBuf>,
+    created_dirs: &'a mut Vec<PathBuf>,
+    pending_transfer: Option<PendingTransferBatch>,
 }
 
 impl SessionCore {
@@ -1042,6 +1115,7 @@ impl SessionCore {
             }
 
             let mut terminal: Option<Result<OpResult, PluginRuntimeError>> = None;
+            let mut ingested_more_batches = false;
             for effect in batch.effects {
                 let Some(payload) = effect.payload else {
                     return Err(PluginRuntimeError::ProtocolError {
@@ -1049,8 +1123,8 @@ impl SessionCore {
                     });
                 };
                 total_effects += 1;
-                if total_effects > MAX_EFFECT_STEPS {
-                    return Err(PluginRuntimeError::StepLimitExceeded { steps: MAX_EFFECT_STEPS as u32 });
+                if total_effects > MAX_TOTAL_EFFECTS {
+                    return Err(PluginRuntimeError::StepLimitExceeded { steps: MAX_TOTAL_EFFECTS as u32 });
                 }
                 if cancel.is_cancelled() {
                     self.notify_cancel_best_effort(expected_op_id);
@@ -1251,10 +1325,37 @@ impl SessionCore {
                         };
                         queue.push_back(make_event(PluginEventPayload::TransferDone(done_ev)));
                     }
-                    PluginEffectPayload::RunTransferJob(_) => {
-                        return Err(PluginRuntimeError::ProtocolError {
-                            reason: "RunTransferJob is not yet wired in this runtime build".to_owned(),
-                        });
+                    PluginEffectPayload::RunTransferJob(job) => {
+                        check_op_id(expected_op_id, &job.op_id)?;
+                        let Some(ctx) = install_ctx.as_mut() else {
+                            return Err(PluginRuntimeError::ProtocolError {
+                                reason: "RunTransferJob is only permitted during install_game".to_owned(),
+                            });
+                        };
+                        ingest_transfer_job_batch(
+                            &self.manifest,
+                            self.allow_loopback_test,
+                            &job,
+                            &mut ctx.pending_transfer,
+                        )?;
+                        if job.more_batches {
+                            ingested_more_batches = true;
+                        } else {
+                            ingested_more_batches = false;
+                            let pending =
+                                ctx.pending_transfer.take().ok_or_else(|| PluginRuntimeError::ProtocolError {
+                                    reason: "RunTransferJob finished without accumulated batch".to_owned(),
+                                })?;
+                            let done_ev = match self.execute_transfer_job(pending, ctx, cancel) {
+                                Ok(ev) => ev,
+                                Err(PluginRuntimeError::Cancelled) => {
+                                    self.notify_cancel_best_effort(expected_op_id);
+                                    return Err(PluginRuntimeError::Cancelled);
+                                }
+                                Err(e) => return Err(e),
+                            };
+                            queue.push_back(make_event(PluginEventPayload::TransferDone(done_ev)));
+                        }
                     }
                     PluginEffectPayload::WsConnect(_)
                     | PluginEffectPayload::WsSend(_)
@@ -1321,8 +1422,33 @@ impl SessionCore {
                 }
             }
             if let Some(res) = terminal {
+                if res.is_ok() && install_ctx.as_ref().is_some_and(|ctx| ctx.pending_transfer.is_some()) {
+                    return Err(PluginRuntimeError::ProtocolError {
+                        reason: "operation terminated with unflushed RunTransferJob more_batches=true".to_owned(),
+                    });
+                }
                 return res;
             }
+            if queue.is_empty()
+                && ingested_more_batches
+                && let Some(ctx) = install_ctx.as_ref()
+                && let Some(pending) = ctx.pending_transfer.as_ref()
+            {
+                queue.push_back(make_event(PluginEventPayload::TransferDone(TransferDoneEvent {
+                    op_id: pending.op_id.clone(),
+                    ok: true,
+                    files: Vec::new(),
+                    bytes_downloaded: 0,
+                    bytes_extracted: 0,
+                    error: String::new(),
+                })));
+            }
+        }
+
+        if install_ctx.as_ref().is_some_and(|ctx| ctx.pending_transfer.is_some()) {
+            return Err(PluginRuntimeError::ProtocolError {
+                reason: "RunTransferJob ended with unflushed more_batches=true".to_owned(),
+            });
         }
 
         Ok(OpResult::Idle)
@@ -1349,6 +1475,11 @@ impl SessionCore {
             {
                 return Err(PluginRuntimeError::PermissionDenied {
                     reason: format!("malformed HTTP header '{}'", h.name),
+                });
+            }
+            if is_forbidden_plugin_header(&h.name, false) {
+                return Err(PluginRuntimeError::PermissionDenied {
+                    reason: format!("forbidden HTTP request header '{}'", h.name),
                 });
             }
             if !h.secret_slot.is_empty() {
@@ -1576,6 +1707,122 @@ impl SessionCore {
         }
     }
 
+    fn execute_transfer_job(
+        self: &Arc<Self>,
+        pending: PendingTransferBatch,
+        ctx: &mut InstallContext<'_>,
+        cancel: &Arc<CancelToken>,
+    ) -> Result<TransferDoneEvent, PluginRuntimeError> {
+        if pending.sources.is_empty() {
+            return Err(PluginRuntimeError::ProtocolError {
+                reason: "RunTransferJob requires at least one source".to_owned(),
+            });
+        }
+        if pending.files.is_empty() {
+            return Err(PluginRuntimeError::ProtocolError {
+                reason: "RunTransferJob requires at least one file".to_owned(),
+            });
+        }
+
+        let safe_op = sanitize_op_filename(&pending.op_id);
+        let transfer_op_id = if ctx.job_seq == 0 { safe_op.clone() } else { format!("{safe_op}-j{}", ctx.job_seq) };
+        ctx.job_seq = ctx.job_seq.saturating_add(1);
+        let state_dir = ctx.part_dir.join(format!("xfer-{transfer_op_id}"));
+        ctx.created_dirs.push(state_dir.clone());
+
+        ctx.op_record.state = PluginOpState::RunningTransfer;
+        ctx.op_record.updated_at_ms = now_epoch_ms();
+        ctx.storage.upsert_op(ctx.op_record.clone())?;
+
+        let spec = TransferJobSpec {
+            op_id: transfer_op_id,
+            dest_dir: ctx.game_dir.to_string_lossy().into_owned(),
+            state_dir: state_dir.to_string_lossy().into_owned(),
+            sources: pending.sources,
+            files: pending.files,
+            limits: ctx.limits.clone(),
+        };
+
+        let session = match TransferSession::new(spec, Arc::clone(cancel)) {
+            Ok(s) => s,
+            Err(TransferError::Cancelled) => return Err(PluginRuntimeError::Cancelled),
+            Err(err) => {
+                return Ok(TransferDoneEvent {
+                    op_id: pending.op_id,
+                    ok: false,
+                    files: Vec::new(),
+                    bytes_downloaded: 0,
+                    bytes_extracted: 0,
+                    error: err.to_string(),
+                });
+            }
+        };
+
+        let bridge_obs: Arc<dyn TransferObserver> = Arc::new(PluginTransferObserverBridge {
+            inner: Arc::clone(&ctx.observer),
+            core: Arc::clone(self),
+            op_id: pending.op_id.clone(),
+            cancel: Arc::clone(cancel),
+        });
+
+        let work = Arc::new(PluginTransferWork {
+            session: Arc::clone(&session),
+            core: Arc::clone(self),
+            observer: bridge_obs,
+            first_err: Mutex::new(None),
+        });
+
+        let workers = ctx.limits.max_concurrency.clamp(1, MAX_TRANSFER_WORKERS);
+        if workers <= 1 {
+            work.run_worker();
+        } else {
+            self.work_runner.run_parallel(workers, Arc::clone(&work));
+        }
+
+        let worker_err = work.first_err.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(err) = worker_err {
+            if matches!(err, TransferError::Cancelled) {
+                return Err(PluginRuntimeError::Cancelled);
+            }
+            return Ok(TransferDoneEvent {
+                op_id: pending.op_id,
+                ok: false,
+                files: Vec::new(),
+                bytes_downloaded: 0,
+                bytes_extracted: 0,
+                error: err.to_string(),
+            });
+        }
+
+        match session.finish_with_stats() {
+            Ok(stats) => {
+                let _ = fs::remove_dir_all(&state_dir);
+                let files = stats
+                    .committed_files
+                    .into_iter()
+                    .map(|(rel_path, size_bytes)| InstalledFile { rel_path, size_bytes })
+                    .collect();
+                Ok(TransferDoneEvent {
+                    op_id: pending.op_id,
+                    ok: true,
+                    files,
+                    bytes_downloaded: stats.bytes_downloaded,
+                    bytes_extracted: stats.summary.bytes,
+                    error: String::new(),
+                })
+            }
+            Err(TransferError::Cancelled) => Err(PluginRuntimeError::Cancelled),
+            Err(err) => Ok(TransferDoneEvent {
+                op_id: pending.op_id,
+                ok: false,
+                files: Vec::new(),
+                bytes_downloaded: 0,
+                bytes_extracted: 0,
+                error: err.to_string(),
+            }),
+        }
+    }
+
     fn refresh_transfer_source(
         &self,
         op_id: &str,
@@ -1732,6 +1979,247 @@ impl TransferObserver for PluginTransferObserverBridge {
     }
 }
 
+fn ingest_transfer_job_batch(
+    manifest: &PluginPackageManifest,
+    allow_loopback_test: bool,
+    job: &RunTransferJobEffect,
+    slot: &mut Option<PendingTransferBatch>,
+) -> Result<(), PluginRuntimeError> {
+    if job.piece_url_template.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\') {
+        return Err(PluginRuntimeError::ProtocolError {
+            reason: "RunTransferJob piece_url_template contains disallowed characters".to_owned(),
+        });
+    }
+    for (idx, key) in job.decrypt_keys.iter().enumerate() {
+        if key.len() != 32 {
+            return Err(PluginRuntimeError::ProtocolError {
+                reason: format!("RunTransferJob decrypt_keys[{idx}] must be 32 bytes (got {})", key.len()),
+            });
+        }
+    }
+
+    let pending = slot.get_or_insert_with(|| PendingTransferBatch {
+        op_id: job.op_id.clone(),
+        sources: Vec::new(),
+        seen_source_ids: HashSet::new(),
+        dir_case_by_lower: HashMap::new(),
+        files: Vec::new(),
+        file_idx_by_lower: HashMap::new(),
+        total_pieces: 0,
+    });
+    if pending.op_id != job.op_id {
+        return Err(PluginRuntimeError::ProtocolError {
+            reason: format!("RunTransferJob batch op_id '{}' does not match pending '{}'", job.op_id, pending.op_id),
+        });
+    }
+
+    for src in &job.sources {
+        let id = src.id.trim();
+        if id.is_empty() || id.len() > 64 {
+            return Err(PluginRuntimeError::ProtocolError {
+                reason: "RunTransferJob source id must be 1..=64 chars".to_owned(),
+            });
+        }
+        validate_plugin_url(&src.base_url, manifest, allow_loopback_test)?;
+        build_request_url(&src.base_url, "", &src.url_query).map_err(|e| PluginRuntimeError::ProtocolError {
+            reason: format!("invalid RunTransferJob source '{}' URL/query: {e}", src.id),
+        })?;
+        let mut headers = Vec::with_capacity(src.headers.len());
+        for h in &src.headers {
+            if !is_http_header_name(&h.key) || !is_http_header_value(&h.value) {
+                return Err(PluginRuntimeError::PermissionDenied {
+                    reason: format!("malformed transfer source header '{}'", h.key),
+                });
+            }
+            if is_forbidden_plugin_header(&h.key, true) {
+                return Err(PluginRuntimeError::PermissionDenied {
+                    reason: format!("forbidden transfer source header '{}'", h.key),
+                });
+            }
+            headers.push(HeaderPair { name: h.key.clone(), value: h.value.clone() });
+        }
+        if pending.seen_source_ids.insert(id.to_owned()) {
+            if pending.sources.len() >= MAX_TRANSFER_JOB_SOURCES {
+                return Err(PluginRuntimeError::ProtocolError {
+                    reason: format!("RunTransferJob exceeds max {MAX_TRANSFER_JOB_SOURCES} sources"),
+                });
+            }
+            pending.sources.push(TransferSource {
+                id: id.to_owned(),
+                base_url: src.base_url.clone(),
+                url_query: src.url_query.clone(),
+                headers,
+                weight: src.weight.max(1),
+            });
+        }
+    }
+
+    for file in &job.files {
+        let raw_rel =
+            normalize_rel_path(file.rel_path.as_bytes(), false).map_err(|e| PluginRuntimeError::ProtocolError {
+                reason: format!("invalid RunTransferJob file path '{}': {e}", file.rel_path),
+            })?;
+        let rel = canonicalize_batch_dir_case(&raw_rel, &mut pending.dir_case_by_lower);
+        let whole_check = match file.whole_sha1.len() {
+            0 => None,
+            20 => Some(PieceCheck {
+                algorithm: DigestAlgorithm::Sha1,
+                expected_hex: hex_encode(&file.whole_sha1),
+                seed: 0,
+            }),
+            n => {
+                return Err(PluginRuntimeError::ProtocolError {
+                    reason: format!("RunTransferJob whole_sha1 for '{rel}' must be 0 or 20 bytes (got {n})"),
+                });
+            }
+        };
+
+        let mut pieces = Vec::with_capacity(file.pieces.len());
+        for p in &file.pieces {
+            let id_hex = match p.id_bytes.len() {
+                0 => None,
+                20 => Some(hex_encode(&p.id_bytes)),
+                n => {
+                    return Err(PluginRuntimeError::ProtocolError {
+                        reason: format!("RunTransferJob piece id_bytes in '{rel}' must be 0 or 20 bytes (got {n})"),
+                    });
+                }
+            };
+            let url_path = if !p.explicit_url_path.is_empty() {
+                if p.explicit_url_path.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\') {
+                    return Err(PluginRuntimeError::ProtocolError {
+                        reason: format!("invalid explicit_url_path in '{rel}'"),
+                    });
+                }
+                p.explicit_url_path.clone()
+            } else {
+                if job.piece_url_template.is_empty() {
+                    return Err(PluginRuntimeError::ProtocolError {
+                        reason: format!("RunTransferJob piece in '{rel}' missing explicit_url_path and template"),
+                    });
+                }
+                let mut expanded = job.piece_url_template.clone();
+                if expanded.contains("{group}") {
+                    if p.url_group.is_empty()
+                        || p.url_group.len() > 64
+                        || p.url_group == "."
+                        || p.url_group == ".."
+                        || !p.url_group.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                    {
+                        return Err(PluginRuntimeError::ProtocolError {
+                            reason: format!("invalid RunTransferJob url_group '{}' in '{rel}'", p.url_group),
+                        });
+                    }
+                    expanded = expanded.replace("{group}", &p.url_group);
+                }
+                if expanded.contains("{id_hex}") {
+                    let Some(ref hex) = id_hex else {
+                        return Err(PluginRuntimeError::ProtocolError {
+                            reason: format!("RunTransferJob piece in '{rel}' missing 20-byte id_bytes for {{id_hex}}"),
+                        });
+                    };
+                    expanded = expanded.replace("{id_hex}", hex);
+                }
+                expanded
+            };
+
+            let decrypt = if p.key_idx == 0 {
+                PieceDecrypt::None
+            } else {
+                let key = job.decrypt_keys.get((p.key_idx - 1) as usize).ok_or_else(|| {
+                    PluginRuntimeError::ProtocolError {
+                        reason: format!("RunTransferJob key_idx {} out of range in '{rel}'", p.key_idx),
+                    }
+                })?;
+                PieceDecrypt::Aes256EcbIvCbc { key: key.clone() }
+            };
+
+            let container = match p.container {
+                0 => PieceContainer::Raw,
+                1 => PieceContainer::AutoValve,
+                2 => PieceContainer::ValveVzip,
+                3 => PieceContainer::ValveVzstd,
+                4 => PieceContainer::ZipSingle,
+                5 => PieceContainer::Zlib,
+                6 => PieceContainer::Zstd,
+                7 => PieceContainer::Lzma,
+                other => {
+                    return Err(PluginRuntimeError::ProtocolError {
+                        reason: format!("unknown RunTransferJob container kind {other} in '{rel}'"),
+                    });
+                }
+            };
+
+            let mut checks = Vec::with_capacity(2);
+            if p.adler32 != 0 {
+                checks.push(PieceCheck {
+                    algorithm: DigestAlgorithm::Adler32,
+                    expected_hex: format!("{:08x}", p.adler32),
+                    seed: 0,
+                });
+            }
+            if let Some(hex) = id_hex {
+                checks.push(PieceCheck { algorithm: DigestAlgorithm::Sha1, expected_hex: hex, seed: 0 });
+            }
+
+            pieces.push(PieceSpec {
+                url_path,
+                range: None,
+                file_offset: p.file_offset,
+                wire_len: p.wire_len,
+                plain_len: p.plain_len,
+                decrypt,
+                container,
+                checks,
+            });
+        }
+
+        let lower = rel.to_ascii_lowercase();
+        if let Some(&existing_idx) = pending.file_idx_by_lower.get(&lower) {
+            let old_pieces = pending.files[existing_idx].pieces.len();
+            let new_total_pieces = pending.total_pieces.saturating_sub(old_pieces).saturating_add(pieces.len());
+            if new_total_pieces > MAX_TRANSFER_JOB_PIECES {
+                return Err(PluginRuntimeError::ProtocolError {
+                    reason: format!("RunTransferJob exceeds max {MAX_TRANSFER_JOB_PIECES} pieces"),
+                });
+            }
+            pending.total_pieces = new_total_pieces;
+            let preserved_rel = pending.files[existing_idx].rel_path.clone();
+            pending.files[existing_idx] = FileItemSpec {
+                rel_path: preserved_rel,
+                size: file.size,
+                whole_check,
+                executable: file.executable,
+                pieces,
+            };
+        } else {
+            if pending.files.len() >= MAX_TRANSFER_JOB_FILES {
+                return Err(PluginRuntimeError::ProtocolError {
+                    reason: format!("RunTransferJob exceeds max {MAX_TRANSFER_JOB_FILES} files"),
+                });
+            }
+            let new_total_pieces = pending.total_pieces.saturating_add(pieces.len());
+            if new_total_pieces > MAX_TRANSFER_JOB_PIECES {
+                return Err(PluginRuntimeError::ProtocolError {
+                    reason: format!("RunTransferJob exceeds max {MAX_TRANSFER_JOB_PIECES} pieces"),
+                });
+            }
+            pending.total_pieces = new_total_pieces;
+            let idx = pending.files.len();
+            pending.file_idx_by_lower.insert(lower, idx);
+            pending.files.push(FileItemSpec {
+                rel_path: rel,
+                size: file.size,
+                whole_check,
+                executable: file.executable,
+                pieces,
+            });
+        }
+    }
+
+    Ok(())
+}
+
 fn check_op_id(expected: &str, actual: &str) -> Result<(), PluginRuntimeError> {
     if !expected.is_empty() && actual != expected {
         return Err(PluginRuntimeError::ProtocolError {
@@ -1800,6 +2288,93 @@ fn is_http_header_name(name: &str) -> bool {
 
 fn is_http_header_value(value: &str) -> bool {
     value.bytes().all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
+}
+
+/// Rejects hop-by-hop, domain-fronting (`Host`), framing, and transfer-accounting headers
+/// so plugins cannot bypass `allowedDomains` via CDN `Host:` overrides or break wire-length
+/// tracking via `Accept-Encoding` / `Range`.
+fn is_forbidden_plugin_header(name: &str, is_transfer: bool) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "host"
+            | "connection"
+            | "keep-alive"
+            | "transfer-encoding"
+            | "te"
+            | "trailer"
+            | "upgrade"
+            | "content-length"
+            | "proxy-authorization"
+            | "proxy-connection"
+            | "proxy-authenticate"
+            | "accept-encoding"
+    ) || (is_transfer && lower == "range")
+}
+
+fn canonicalize_batch_dir_case(rel: &str, dir_case_by_lower: &mut HashMap<String, String>) -> String {
+    let segments: Vec<&str> = rel.split('/').collect();
+    if segments.len() <= 1 {
+        return rel.to_owned();
+    }
+    let mut out: Vec<String> = Vec::with_capacity(segments.len());
+    for &seg in &segments[..segments.len() - 1] {
+        out.push(seg.to_owned());
+        let lower_key = out.join("/").to_ascii_lowercase();
+        if let Some(existing_dir) = dir_case_by_lower.get(&lower_key) {
+            out = existing_dir.split('/').map(ToOwned::to_owned).collect();
+        } else {
+            dir_case_by_lower.insert(lower_key, out.join("/"));
+        }
+    }
+    if let Some(&leaf) = segments.last() {
+        out.push(leaf.to_owned());
+    }
+    out.join("/")
+}
+
+/// Resolves a normalized relative path inside `root` on case-sensitive filesystems without
+/// following symlinks on any path segment, returning `(full_path, actual_on_disk_rel_path)`.
+fn resolve_rel_path_ci_no_symlink(root: &Path, rel: &str) -> Option<(PathBuf, String)> {
+    let parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut cur = root.to_path_buf();
+    let mut actual_segs: Vec<String> = Vec::with_capacity(parts.len());
+    for &seg in &parts {
+        let direct = cur.join(seg);
+        let (next, actual_name) = if let Ok(meta) = fs::symlink_metadata(&direct) {
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+            (direct, seg.to_owned())
+        } else {
+            let lower = seg.to_ascii_lowercase();
+            let mut matched: Option<(PathBuf, String)> = None;
+            let mut entries: Vec<_> = fs::read_dir(&cur).ok()?.filter_map(Result::ok).collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let name = entry.file_name();
+                let Some(name_str) = name.to_str() else {
+                    continue;
+                };
+                if name_str.to_ascii_lowercase() == lower {
+                    let path = entry.path();
+                    let meta = fs::symlink_metadata(&path).ok()?;
+                    if meta.file_type().is_symlink() {
+                        return None;
+                    }
+                    matched = Some((path, name_str.to_owned()));
+                    break;
+                }
+            }
+            matched?
+        };
+        cur = next;
+        actual_segs.push(actual_name);
+    }
+    Some((cur, actual_segs.join("/")))
 }
 
 fn scrub_secrets(text: &str, secrets: &[String]) -> String {
@@ -1984,7 +2559,17 @@ fn validate_launch_targets(
             continue;
         }
 
-        let candidate = game_dir.join(&clean_exe);
+        let Some((candidate, resolved_exe_rel)) = resolve_rel_path_ci_no_symlink(game_dir, &clean_exe) else {
+            if is_primary {
+                return Err(PluginRuntimeError::PluginError {
+                    code: ErrorCode::Corrupt as u32,
+                    user_message: format!("Primary launch executable '{clean_exe}' does not exist"),
+                    debug_message: "missing file".to_owned(),
+                    retryable: false,
+                });
+            }
+            continue;
+        };
         let Ok(canon_exe) = fs::canonicalize(&candidate) else {
             if is_primary {
                 return Err(PluginRuntimeError::PluginError {
@@ -2014,10 +2599,10 @@ fn validate_launch_targets(
             let wd_norm = t.working_dir_rel.replace('\\', "/");
             if let Ok(clean_wd) = normalize_rel_path(wd_norm.as_bytes(), true)
                 && !clean_wd.is_empty()
+                && let Some((wd_cand, resolved_wd_rel)) = resolve_rel_path_ci_no_symlink(game_dir, &clean_wd)
             {
-                let wd_cand = game_dir.join(&clean_wd);
                 match fs::canonicalize(&wd_cand) {
-                    Ok(c) if c.starts_with(&canon_root) && c.is_dir() => Some(clean_wd),
+                    Ok(c) if c.starts_with(&canon_root) && c.is_dir() => Some(resolved_wd_rel),
                     _ => None,
                 }
             } else {
@@ -2029,7 +2614,7 @@ fn validate_launch_targets(
             has_primary = true;
         }
         validated.push(PluginLaunchTargetInfo {
-            exe_rel_path: clean_exe,
+            exe_rel_path: resolved_exe_rel,
             working_dir_rel,
             args: t.args.clone(),
             label: t.label.clone(),

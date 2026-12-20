@@ -199,6 +199,7 @@ class WasmPluginBridgeTest {
                 http = http,
                 vault = vault,
                 fetcher = fetcher,
+                workRunner = JvmPluginWorkRunner(),
             )
         val cancel = CancelToken()
         assertFalse(session.status().ready)
