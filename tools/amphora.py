@@ -245,10 +245,6 @@ def inspect_github_state(offline: bool) -> dict[str, Any]:
 def inspect_doc_and_instruction_drift(repo_root: Path) -> dict[str, Any]:
     warnings: list[str] = []
 
-    old_skill = repo_root / ".kiro/skills/buildstream-runtime-release"
-    if old_skill.exists():
-        warnings.append("stale BuildStream skill still exists (.kiro/skills/buildstream-runtime-release)")
-
     agents_md = repo_root / "AGENTS.md"
     if agents_md.is_file():
         text = agents_md.read_text(encoding="utf-8")

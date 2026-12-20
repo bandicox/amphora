@@ -197,7 +197,6 @@ sdk.sessions.launch(LaunchTarget.Play(game))
 | [`sample/`](sample/) | Minimal second host (`build.amphora.sample`): plain Views, depends on `:sdk` only (no `:ui`) |
 | [`tools/`](tools/) | On-device test binaries & harnesses (`smoke.sh`, `aio.sh`, `vktest`, `fextest`, `audiotest`, `tlstest`, `dnstest`, `inputtest`, `fonttest`, `cowtest`, `synctest`) |
 | [`docs/`](docs/) | Live status & verified evidence ([`TRACKING.md`](docs/TRACKING.md)), architecture decisions ([`12-REWRITE-DESIGN.md`](docs/research/12-REWRITE-DESIGN.md)), settings catalog ([`13-SETTINGS-CATALOG.md`](docs/research/13-SETTINGS-CATALOG.md)), and brand/blog assets ([`docs/assets/`](docs/assets/)) |
-| [`.kiro/`](.kiro/) | Kiro steering rules (D1–D17), 3 domain porting skills, 3 automated v1 hooks, and formal specs (`settings-pbt`, `bilingual-i18n`) |
 
 ### Companion Repositories
 

@@ -197,7 +197,6 @@ sdk.sessions.launch(LaunchTarget.Play(game))
 | [`sample/`](sample/) | 最小第二宿主（`build.amphora.sample`）：纯 View，只依赖 `:sdk`（不依赖 `:ui`） |
 | [`tools/`](tools/) | 设备端测试程序与自动化脚本（`smoke.sh`、`aio.sh`、`vktest`、`fextest`、`audiotest`、`tlstest`、`dnstest`、`inputtest`、`fonttest`、`cowtest`、`synctest`） |
 | [`docs/`](docs/) | 实时进度与实测证据（[`TRACKING.md`](docs/TRACKING.md)）、架构决策（[`12-REWRITE-DESIGN.md`](docs/research/12-REWRITE-DESIGN.md)）、设置目录（[`13-SETTINGS-CATALOG.md`](docs/research/13-SETTINGS-CATALOG.md)）与品牌/博客视觉资产（[`docs/assets/`](docs/assets/)） |
-| [`.kiro/`](.kiro/) | Kiro 架构转向规则（D1–D17）、3 项移植技能、3 条自动化 v1 保存钩子与正式规格（`settings-pbt`、`bilingual-i18n`） |
 
 ### 配套仓库
 

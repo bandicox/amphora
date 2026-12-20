@@ -9,7 +9,7 @@ Exposes structured Amphora engineering tools to Kiro IDE and Kiro CLI:
   - analyze_telemetry_capture: parses Android SurfaceFlinger HWC/UBWC/latency,
     Adreno KGSL GPU, thermal/power, PSS memory, and AudioFlinger captures.
   - inspect_tracking_evidence: audits recipe version alignment across
-    recipe.json, READMEs, TRACKING.md, and .kiro/steering/.
+    recipe.json, READMEs, and TRACKING.md.
   - check_android_device: optional read-only adb probe for device status and
     stray Wine process verification (gracefully handles offline laptops).
 """
@@ -525,8 +525,6 @@ def tool_inspect_tracking_evidence(_args: dict[str, Any]) -> dict[str, Any]:
         "README.md",
         "README_ZH.md",
         "docs/TRACKING.md",
-        ".kiro/steering/architecture-decisions.md",
-        ".kiro/steering/device-testing-workflow.md",
     ]
     recipe_pat = re.compile(r"\b\d{4}\.\d{2}-m\d+(?:\.\d+)?\b")
     file_versions: dict[str, list[str]] = {}
@@ -656,7 +654,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "inspect_tracking_evidence",
         "description": (
             "Summarize the pinned runtime in recipe.json and check version/documentation alignment "
-            "across README.md, README_ZH.md, docs/TRACKING.md, and .kiro/steering/."
+            "across README.md, README_ZH.md, and docs/TRACKING.md."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
