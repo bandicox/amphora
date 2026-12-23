@@ -80,7 +80,12 @@ internal object VulkanDriverRouter {
 
         if (selected == null) {
             val automatic = selectAutomatic(runtime, mesa.vulkanDriver, mesa.vulkanWrapper, gpu, adreno) ?: return null
-            val requested = preference.uppercase()
+            val requested = when (preference) {
+                DRIVER_PANVK -> "PanVK"
+                DRIVER_TURNIP -> "Turnip"
+                DRIVER_WRAPPER -> "Vulkan Wrapper"
+                else -> preference
+            }
             return automatic.copy(
                 warning = "Requested Vulkan driver $requested is not bundled or is invalid in this runtime; " +
                     "Auto selected ${automatic.backend.name}.",
