@@ -534,6 +534,7 @@ internal object ShaderCacheSync {
         requireUnmetered: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
         isWrapper: Boolean = false,
+        isPanvk: Boolean = false,
     ): UploadOutcome {
         val cleanBase = baseUrl?.trim()?.trimEnd('/').orEmpty()
         if (mode != "sync") {
@@ -547,7 +548,7 @@ internal object ShaderCacheSync {
         val request =
             UploadRequest(
                 baseUrl = cleanBase,
-                bucket = shaderBucket(runtime.manifest, isWrapper),
+                bucket = shaderBucket(runtime.manifest, isWrapper, isPanvk),
                 gameId = game.id,
                 exeSha256 = gameKey,
                 exeName = File(game.exePath).name,
