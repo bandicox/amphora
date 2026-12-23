@@ -4,6 +4,7 @@ import build.amphora.sdk.container.PrefixStore
 import build.amphora.sdk.engine.Component
 import build.amphora.sdk.engine.D3dInfo
 import build.amphora.sdk.engine.FossilizeInfo
+import build.amphora.sdk.engine.ImportedVulkanDriver
 import build.amphora.sdk.engine.InstalledRuntime
 import build.amphora.sdk.engine.MesaInfo
 import build.amphora.sdk.engine.Recipe
@@ -100,6 +101,48 @@ class VulkanDriverRouterTest {
             """{"mesa":{"vulkanPanvk":$panvkField}}""",
         )
         return InstalledRuntime(manifest(withWrapper), runtimeDir)
+    }
+
+    @Test
+    fun `manual imported driver selection routes its HAL and isolates cache paths`() {
+        val rt = runtime()
+        val packageDir = temp.newFolder("custom-driver")
+        val libraryDir = File(packageDir, "lib").apply { mkdirs() }
+        val importedHal = File(libraryDir, "libvulkan_custom.so").apply { writeBytes(ByteArray(128)) }
+        val imported = ImportedVulkanDriver(
+            id = "driver-0123456789abcdef",
+            name = "Custom test HAL",
+            version = "1.0",
+            abi = "arm64-v8a",
+            entry = "lib/libvulkan_custom.so",
+            sha256 = "test",
+            directory = packageDir,
+            libraryDirectories = listOf(libraryDir),
+        )
+        val selected = VulkanDriverRouter.select(
+            rt,
+            "Mali-G57 MC2",
+            null,
+            VulkanDriverRouter.DRIVER_IMPORTED,
+            imported,
+        )
+        assertNotNull(selected)
+        assertEquals(VulkanBackend.CUSTOM, selected!!.backend)
+        assertEquals(importedHal.canonicalFile, selected.halFile.canonicalFile)
+        assertTrue(selected.warning.orEmpty().contains("compatibility is unverified"))
+
+        val env = engineEnv(paths, rt, paths.prefix("default"), cacheDir, selectedDriver = selected)
+        assertEquals(importedHal.path, env["WINE_ANDROID_VULKAN_HAL"])
+        assertTrue(env["LD_LIBRARY_PATH"].orEmpty().contains(libraryDir.path))
+        assertEquals(File(cacheDir, "vulkan-${imported.id}").path, env["AMPHORA_VULKAN_CUSTOM_CACHE_DIR"])
+        assertEquals(
+            File(cacheDir, "vulkan-${imported.id}/d3d").path,
+            env["AMPHORA_VULKAN_CUSTOM_D3D_CACHE_DIR"],
+        )
+        assertEquals(
+            dosPath(File(cacheDir, "vulkan-${imported.id}/d3d")),
+            env["DXVK_SHADER_CACHE_PATH"],
+        )
     }
 
     @Test
