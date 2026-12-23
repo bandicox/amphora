@@ -265,6 +265,22 @@ class VulkanDriverRouterTest {
         assertTrue(File(plan.cacheDir, "wrapper").isDirectory)
         assertTrue(File(plan.cacheDir, "wrapper-mesa").isDirectory)
         assertTrue(File(plan.cacheDir, "wrapper-d3d").isDirectory)
+
+        val panvkPlanner =
+            SessionPlanner(
+                paths = paths,
+                recipe = recipe,
+                prefixes = prefixes,
+                settings = settings,
+                drives = { emptyList() },
+                gpu = { "Mali-G57 MC2" to null },
+            ) { ScreenSize(1920, 1080) }
+        val panvkPlan = panvkPlanner.plan(LaunchTarget.Play(game), runtime(), now = 2_000L)
+        assertEquals(File(runtimeDir, "lib/libvulkan_panfrost.so").path, panvkPlan.spec.env["WINE_ANDROID_VULKAN_HAL"])
+        assertNull(panvkPlan.spec.env["WRAPPER_CACHE_DIR"])
+        panvkPlanner.prepareCacheDir(panvkPlan, Game.DEFAULT_PREFIX)
+        assertTrue(File(panvkPlan.cacheDir, "panvk-mesa").isDirectory)
+        assertTrue(File(panvkPlan.cacheDir, "panvk-d3d").isDirectory)
     }
 
     @Test
