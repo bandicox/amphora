@@ -76,13 +76,16 @@ internal object VulkanDriverRouter {
     private fun readPanvkPath(runtime: InstalledRuntime): String? =
         runCatching {
             val manifestFile = File(runtime.dir, RuntimeManifest.FILE_NAME)
-            if (!manifestFile.isFile) return null
-            val root = Json.parseToJsonElement(manifestFile.readText()).jsonObject
-            root["mesa"]?.jsonObject
-                ?.get("vulkanPanvk")
-                ?.jsonPrimitive
-                ?.contentOrNull
-                ?.takeIf { it.isNotBlank() }
+            if (!manifestFile.isFile) {
+                null
+            } else {
+                val root = Json.parseToJsonElement(manifestFile.readText()).jsonObject
+                root["mesa"]?.jsonObject
+                    ?.get("vulkanPanvk")
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+            }
         }.getOrNull()
 
     internal fun isPanvkSupportedGpu(gpu: String?): Boolean {
