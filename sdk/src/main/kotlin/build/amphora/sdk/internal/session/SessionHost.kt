@@ -520,6 +520,8 @@ internal object SessionHost : WindowTree.Events {
         val graphicsStack =
             if (VulkanDriverRouter.isWrapperHal(spec.env["WINE_ANDROID_VULKAN_HAL"])) {
                 "Vulkan Wrapper · SurfaceControl"
+            } else if (VulkanDriverRouter.isPanvkHal(spec.env["WINE_ANDROID_VULKAN_HAL"])) {
+                "PanVK · SurfaceControl"
             } else if (tuDebug.contains("noubwc", ignoreCase = true)) {
                 "Turnip · SurfaceControl"
             } else {
