@@ -68,7 +68,7 @@ class VulkanDriverRouterTest {
         }
     }
 
-    private fun manifest(withWrapper: Boolean = true, withPanvk: Boolean = true): RuntimeManifest = RuntimeManifest(
+    private fun manifest(withWrapper: Boolean = true): RuntimeManifest = RuntimeManifest(
         name = "amphora-rt-test",
         abi = "arm64-v8a",
         minSdk = 30,
@@ -81,8 +81,6 @@ class VulkanDriverRouterTest {
             vulkanDriver = "lib/libvulkan_freedreno.so",
             vulkanWrapper = if (withWrapper) "lib/libvulkan_wrapper.so" else null,
             wrapperCommit = if (withWrapper) "a21a5d2ec82adcba0741b168aa48346b276884e4" else null,
-            vulkanPanvk = if (withPanvk) "lib/libvulkan_panfrost.so" else null,
-            panvkVersion = if (withPanvk) "4.0.1" else null,
         ),
         fossilize = FossilizeInfo("556da9ff"),
         loader = "lib/wine/aarch64-unix/wine",
@@ -92,8 +90,13 @@ class VulkanDriverRouterTest {
         bytes = 1000L,
     )
 
-    private fun runtime(withWrapper: Boolean = true, withPanvk: Boolean = true): InstalledRuntime =
-        InstalledRuntime(manifest(withWrapper, withPanvk), runtimeDir)
+    private fun runtime(withWrapper: Boolean = true, withPanvk: Boolean = true): InstalledRuntime {
+        val panvkField = if (withPanvk) """"lib/libvulkan_panfrost.so"""" else "null"
+        File(runtimeDir, RuntimeManifest.FILE_NAME).writeText(
+            """{"mesa":{"vulkanPanvk":$panvkField}}""",
+        )
+        return InstalledRuntime(manifest(withWrapper), runtimeDir)
+    }
 
     @Test
     fun `routes Adreno 7xx and 8xx to Turnip`() {
