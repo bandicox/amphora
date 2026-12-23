@@ -327,7 +327,7 @@ public class VulkanDriverManager internal constructor(context: Context) {
         if (file.length() < 64L || file.length() > MAX_SO_BYTES) {
             throw IOException("Invalid shared library size: ${file.name}")
         }
-        val header = ByteArray(20)
+        val header = ByteArray(24)
         FileInputStream(file).use {
             if (it.read(header) != header.size) throw IOException("Truncated ELF header")
         }
