@@ -254,7 +254,9 @@ internal class ShaderCacheCoordinator(
                         isWrapper,
                         isPanvk,
                         connection,
-                    ) { if (logFile.isFile) log(it) }
+                    ) {
+                        if (logFile.isFile) log(it)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
