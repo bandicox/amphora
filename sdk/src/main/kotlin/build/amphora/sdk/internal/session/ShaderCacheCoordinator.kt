@@ -246,7 +246,15 @@ internal class ShaderCacheCoordinator(
             scope.launch(io, start = CoroutineStart.LAZY) {
                 try {
                     // The upload may outlive the log file: pruning must not be undone by a late line.
-                    upload(gameId, base, runtime, logFile.path, isWrapper, isPanvk, connection) { if (logFile.isFile) log(it) }
+                    upload(
+                        gameId,
+                        base,
+                        runtime,
+                        logFile.path,
+                        isWrapper,
+                        isPanvk,
+                        connection,
+                    ) { if (logFile.isFile) log(it) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
@@ -296,7 +304,16 @@ internal class ShaderCacheCoordinator(
         val game = libraryGame(gameId) ?: return
         val mode = shaderCloudMode(game)
         val pending =
-            backend.inspectUpload(baseUrl, mode, runtime, game, paths.gameCache(gameId), logFilePath, isWrapper, isPanvk)
+            backend.inspectUpload(
+                baseUrl,
+                mode,
+                runtime,
+                game,
+                paths.gameCache(gameId),
+                logFilePath,
+                isWrapper,
+                isPanvk,
+            )
         val request = pending.request
         if (request == null) {
             logLine("shader-cache upload: mode=$mode status=${pending.status} skipped=${pending.oversized}")
