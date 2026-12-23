@@ -131,13 +131,12 @@ class SettingsCatalogTest {
         val conditional = all.filter { it.visibleWhen != null }
         assertTrue(conditional.isNotEmpty())
         for (spec in conditional) {
-            val (id, value) = spec.visibleWhen!!
+            val (id, v) = spec.visibleWhen!!
             val parent = SettingsCatalog[id]
             assertNotNull("${spec.id}: visibleWhen names unknown setting $id", parent)
             assertTrue("${spec.id}: refers to itself", parent !== spec)
             assertTrue("${spec.id}: $id is not a choice", parent!!.type is SettingType.Choice)
-            assertNull("${spec.id}: '$value' is not a valid value of $id", parent.type.validate(value))
-            // Otherwise the field could be set where its parent can never select the value that shows it.
+            assertNull("${spec.id}: '$v' is not a valid value of $id", parent.type.validate(v))
             assertTrue("${spec.id}: global but $id is not", !spec.scope.global || parent.scope.global)
             assertTrue("${spec.id}: per-game but $id is not", !spec.scope.game || parent.scope.game)
         }
@@ -175,7 +174,7 @@ class SettingsCatalogTest {
         assertEquals(SettingLevel.Advanced, spec.level)
         assertEquals("auto", spec.default)
         val type = spec.type as SettingType.Choice
-        assertEquals(listOf("auto", "panvk", "turnip", "wrapper"), type.options.map { it.key })
+        assertEquals(listOf("auto", "panvk", "turnip", "wrapper", "imported"), type.options.map { it.key })
     }
 
     @Test
@@ -274,20 +273,13 @@ class SettingsCatalogTest {
 
         val baseline = buildWith(emptyMap(), emptyMap())
         for (spec in all) {
-            // Vulkan driver selection is consumed by SessionPlanner before environment construction.
             if (spec.planned != null || spec.id == "graphics.vulkanDriver") continue
             val candidates =
                 when (val type = spec.type) {
                     is SettingType.Choice ->
                         type.options.filter { it.available && it.key != spec.default }.map { it.key }
                     SettingType.Toggle -> listOf(
-                        if (spec.default ==
-                            SettingType.Toggle.ON
-                        ) {
-                            SettingType.Toggle.OFF
-                        } else {
-                            SettingType.Toggle.ON
-                        },
+                        if (spec.default == SettingType.Toggle.ON) SettingType.Toggle.OFF else SettingType.Toggle.ON,
                     )
                     is SettingType.Text -> {
                         val sample = sampleTextValues[spec.id]
@@ -485,8 +477,8 @@ class SettingsCatalogTest {
             val c = raw[i]
             if (c == '\\' && i + 1 < raw.length) {
                 when (val next = raw[i + 1]) {
-                    'n' -> out.append('\n')
-                    't' -> out.append('\t')
+                    'n' -> out.append('\\n')
+                    't' -> out.append('\\t')
                     '"', '\'', '\\' -> out.append(next)
                     else -> {
                         out.append(c)
