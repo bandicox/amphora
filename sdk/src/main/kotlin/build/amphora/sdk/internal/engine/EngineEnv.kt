@@ -78,7 +78,7 @@ internal fun engineEnv(
             // Mesa-DB packs compiled shaders into bounded DB parts while honoring
             // MESA_SHADER_CACHE_MAX_SIZE (unlike MESA_DISK_CACHE_SINGLE_FILE, which does not evict).
             put("MESA_DISK_CACHE_DATABASE", "1")
-            runtime.manifest.fossilize?.takeIf { recordShaders }?.let { foz ->
+            runtime.manifest.fossilize?.takeIf { recordShaders && driver.backend != VulkanBackend.CUSTOM }?.let { foz ->
                 val layerFile = File(runtime.dir, foz.layer)
                 if (layerFile.isFile) {
                     put("WINE_ANDROID_VULKAN_LAYER", layerFile.path)
