@@ -250,6 +250,10 @@ internal class SessionPlanner(
             File(plan.cacheDir, VulkanDriverRouter.WRAPPER_MESA_SUBDIR).mkdirs()
             File(plan.cacheDir, VulkanDriverRouter.WRAPPER_D3D_SUBDIR).mkdirs()
         }
+        if (VulkanDriverRouter.isPanvkHal(plan.spec.env["WINE_ANDROID_VULKAN_HAL"])) {
+            File(plan.cacheDir, VulkanDriverRouter.PANVK_MESA_SUBDIR).mkdirs()
+            File(plan.cacheDir, VulkanDriverRouter.PANVK_D3D_SUBDIR).mkdirs()
+        }
         if (plan.spec.gameId != null) {
             FossilizeReplayer.ensureDirs(plan.cacheDir)
         }
