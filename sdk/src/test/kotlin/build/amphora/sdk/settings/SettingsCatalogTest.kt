@@ -163,8 +163,19 @@ class SettingsCatalogTest {
                 SettingsCatalog.TOUCH_MODE,
                 SettingsCatalog.WINE_LOG,
                 SettingsCatalog.WINE_LOG_CUSTOM,
+                "graphics.vulkanDriver",
             )
         for (id in ids) assertNotNull(id, SettingsCatalog[id])
+    }
+
+    @Test
+    fun `Vulkan driver selector is an advanced per-game setting`() {
+        val spec = SettingsCatalog["graphics.vulkanDriver"]!!
+        assertEquals(SettingScope.Game, spec.scope)
+        assertEquals(SettingLevel.Advanced, spec.level)
+        assertEquals("auto", spec.default)
+        val type = spec.type as SettingType.Choice
+        assertEquals(listOf("auto", "panvk", "turnip", "wrapper"), type.options.map { it.key })
     }
 
     @Test
@@ -263,7 +274,8 @@ class SettingsCatalogTest {
 
         val baseline = buildWith(emptyMap(), emptyMap())
         for (spec in all) {
-            if (spec.planned != null) continue
+            // Vulkan driver selection is consumed by SessionPlanner before environment construction.
+            if (spec.planned != null || spec.id == "graphics.vulkanDriver") continue
             val candidates =
                 when (val type = spec.type) {
                     is SettingType.Choice ->

@@ -563,6 +563,10 @@
     <string name="amphora_set_turnip_title">Turnip 调试标志</string>
     <string name="amphora_set_turnip_summary">传给 Turnip 的 TU_DEBUG。</string>
     <string name="amphora_set_turnip_rationale">只用于排查驱动问题。</string>
+    <string name="amphora_set_vulkan_driver_title">Vulkan 驱动程序</string>
+    <string name="amphora_set_vulkan_driver_summary">选择此游戏使用的 Vulkan HAL。</string>
+    <string name="amphora_set_vulkan_driver_rationale">自动模式会根据 GPU 选择驱动。手动选项用于兼容性测试；不兼容的驱动可能造成画面异常、黑屏或启动失败。该设置按游戏分别保存。</string>
+    <string name="amphora_set_vulkan_driver_verify">会话日志中的 vulkan-driver-load 会显示所选后端及其库是否成功加载。</string>
     <string name="amphora_kbm_wheel">轮盘</string>
     <string name="amphora_kbm_wheel_cancel">回中取消</string>
     <string name="amphora_kbm_orbit">转视角</string>

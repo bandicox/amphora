@@ -87,7 +87,10 @@ internal class SessionPlanner(
                 ?.coerceIn(24, hostHz)
                 ?: hostHz
         val (gpuName, adreno) = gpu()
-        val selectedDriver = VulkanDriverRouter.select(runtime, gpuName, adreno)
+        val driverPreference =
+            resolved.items.firstOrNull { it.spec.id == VulkanDriverRouter.DRIVER_SETTING_ID }?.value
+                ?: VulkanDriverRouter.DRIVER_AUTO
+        val selectedDriver = VulkanDriverRouter.select(runtime, gpuName, adreno, driverPreference)
         val config =
             EffectiveConfig.build(
                 resolved,
@@ -106,6 +109,7 @@ internal class SessionPlanner(
             )
 
         val warnings = ArrayList<String>()
+        selectedDriver?.warning?.let(warnings::add)
         val appliedFixNotes = ArrayList<String>()
         if (gameModeNote != null) appliedFixNotes += gameModeNote
         val installScript =

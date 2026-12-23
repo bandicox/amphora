@@ -103,6 +103,45 @@ class VulkanDriverRouterTest {
     }
 
     @Test
+    fun `manual preference selects the requested bundled Vulkan HAL`() {
+        val rt = runtime()
+        assertEquals(
+            VulkanBackend.PANVK,
+            VulkanDriverRouter.select(rt, "Mali-G57 MC2", null, VulkanDriverRouter.DRIVER_PANVK)!!.backend,
+        )
+        assertEquals(
+            VulkanBackend.TURNIP,
+            VulkanDriverRouter.select(rt, "Mali-G57 MC2", null, VulkanDriverRouter.DRIVER_TURNIP)!!.backend,
+        )
+        assertEquals(
+            VulkanBackend.WRAPPER,
+            VulkanDriverRouter.select(rt, "Mali-G57 MC2", null, VulkanDriverRouter.DRIVER_WRAPPER)!!.backend,
+        )
+    }
+
+    @Test
+    fun `missing manually requested driver falls back to Auto with a warning`() {
+        val rt = runtime(withPanvk = false)
+        val selected = VulkanDriverRouter.select(rt, "Mali-G57 MC2", null, VulkanDriverRouter.DRIVER_PANVK)
+        assertNotNull(selected)
+        assertEquals(VulkanBackend.WRAPPER, selected!!.backend)
+        assertTrue(selected.warning.orEmpty().contains("PanVK"))
+    }
+
+    @Test
+    fun `manual PanVK on an unlisted GPU is selected but warns about compatibility`() {
+        val selected = VulkanDriverRouter.select(
+            runtime(),
+            "Mali-G720",
+            null,
+            VulkanDriverRouter.DRIVER_PANVK,
+        )
+        assertNotNull(selected)
+        assertEquals(VulkanBackend.PANVK, selected!!.backend)
+        assertTrue(selected.warning.orEmpty().contains("tested allowlist"))
+    }
+
+    @Test
     fun `routes Adreno 7xx and 8xx to Turnip`() {
         val rt = runtime()
         for (model in listOf(730, 740, 750, 830)) {
@@ -282,6 +321,13 @@ class VulkanDriverRouterTest {
         assertTrue(File(plan.cacheDir, "wrapper").isDirectory)
         assertTrue(File(plan.cacheDir, "wrapper-mesa").isDirectory)
         assertTrue(File(plan.cacheDir, "wrapper-d3d").isDirectory)
+
+        settings.setGame(game, VulkanDriverRouter.DRIVER_SETTING_ID, VulkanDriverRouter.DRIVER_PANVK)
+        val manuallySelectedPlan = planner.plan(LaunchTarget.Play(game), runtime(), now = 1_500L)
+        assertEquals(
+            File(runtimeDir, "lib/libvulkan_panfrost.so").path,
+            manuallySelectedPlan.spec.env["WINE_ANDROID_VULKAN_HAL"],
+        )
 
         val panvkPlanner =
             SessionPlanner(

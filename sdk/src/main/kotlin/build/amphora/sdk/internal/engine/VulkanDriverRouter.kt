@@ -21,7 +21,7 @@ internal enum class VulkanBackend {
 }
 
 /** Resolved Vulkan HAL backend and on-disk library path for a session. */
-internal data class SelectedVulkanDriver(val backend: VulkanBackend, val halFile: File)
+internal data class SelectedVulkanDriver(val backend: VulkanBackend, val halFile: File, val warning: String? = null)
 
 /**
  * Deterministic GPU routing:
@@ -36,6 +36,12 @@ internal object VulkanDriverRouter {
     internal const val WRAPPER_SO_NAME = "libvulkan_wrapper.so"
     internal const val PANVK_SO_NAME = "libvulkan_panfrost.so"
 
+    internal const val DRIVER_SETTING_ID = "graphics.vulkanDriver"
+    internal const val DRIVER_AUTO = "auto"
+    internal const val DRIVER_PANVK = "panvk"
+    internal const val DRIVER_TURNIP = "turnip"
+    internal const val DRIVER_WRAPPER = "wrapper"
+
     internal const val WRAPPER_CACHE_SUBDIR = "wrapper"
     internal const val WRAPPER_MESA_SUBDIR = "wrapper-mesa"
     internal const val WRAPPER_D3D_SUBDIR = "wrapper-d3d"
@@ -45,28 +51,75 @@ internal object VulkanDriverRouter {
     /** GPU renderer prefixes verified by the upstream FristOneRR PanVK support table. */
     internal val PANVK_ALLOWLIST: Set<String> = setOf("Mali-G57")
 
-    fun select(runtime: InstalledRuntime, gpu: String?, adreno: Int?): SelectedVulkanDriver? {
+    fun select(
+        runtime: InstalledRuntime,
+        gpu: String?,
+        adreno: Int?,
+        preference: String = DRIVER_AUTO,
+    ): SelectedVulkanDriver? {
         val mesa = runtime.manifest.mesa ?: return null
-        val turnipFile = File(runtime.dir, mesa.vulkanDriver)
+        if (preference == DRIVER_AUTO) {
+            return selectAutomatic(runtime, mesa.vulkanDriver, mesa.vulkanWrapper, gpu, adreno)
+        }
 
-        if (adreno != null && adreno in 700..899) {
+        val selected = when (preference) {
+            DRIVER_PANVK ->
+                readPanvkPath(runtime)?.let { SelectedVulkanDriver(VulkanBackend.PANVK, File(runtime.dir, it)) }
+            DRIVER_TURNIP ->
+                File(runtime.dir, mesa.vulkanDriver)
+                    .takeIf { it.isFile }
+                    ?.let { SelectedVulkanDriver(VulkanBackend.TURNIP, it) }
+            DRIVER_WRAPPER -> {
+                val relativePath = mesa.vulkanWrapper ?: DEFAULT_WRAPPER_PATH
+                File(runtime.dir, relativePath)
+                    .takeIf { it.isFile }
+                    ?.let { SelectedVulkanDriver(VulkanBackend.WRAPPER, it) }
+            }
+            else -> return selectAutomatic(runtime, mesa.vulkanDriver, mesa.vulkanWrapper, gpu, adreno)
+        }
+
+        if (selected == null) {
+            val automatic = selectAutomatic(runtime, mesa.vulkanDriver, mesa.vulkanWrapper, gpu, adreno) ?: return null
+            val requested = preference.uppercase()
+            return automatic.copy(
+                warning = "Requested Vulkan driver $requested is not bundled or is invalid in this runtime; " +
+                    "Auto selected ${automatic.backend.name}.",
+            )
+        }
+
+        val compatibilityWarning = when {
+            selected.backend == VulkanBackend.PANVK && !isPanvkSupportedGpu(gpu) ->
+                "PanVK was forced on GPU '${gpu ?: "unknown"}'; the tested allowlist is Mali-G57."
+            selected.backend == VulkanBackend.TURNIP && (adreno == null || adreno !in 700..899) ->
+                "Turnip was forced on GPU '${gpu ?: "unknown"}'; this runtime's tested target is Adreno 7xx/8xx."
+            else -> null
+        }
+        return selected.copy(warning = compatibilityWarning)
+    }
+
+    private fun selectAutomatic(
+        runtime: InstalledRuntime,
+        turnipRelativePath: String,
+        wrapperRelativePath: String?,
+        gpu: String?,
+        adreno: Int?,
+    ): SelectedVulkanDriver? {
+        val turnipFile = File(runtime.dir, turnipRelativePath)
+        if (adreno != null && adreno in 700..899 && turnipFile.isFile) {
             return SelectedVulkanDriver(VulkanBackend.TURNIP, turnipFile)
         }
 
-        if (isPanvkSupportedGpu(gpu)) {
-            val panvkPath = readPanvkPath(runtime)
-            val panvkFile = panvkPath?.let { File(runtime.dir, it) }
-            if (panvkFile?.isFile == true) {
-                return SelectedVulkanDriver(VulkanBackend.PANVK, panvkFile)
-            }
+        val panvkFile = readPanvkPath(runtime)?.let { File(runtime.dir, it) }
+        if (isPanvkSupportedGpu(gpu) && panvkFile?.isFile == true) {
+            return SelectedVulkanDriver(VulkanBackend.PANVK, panvkFile)
         }
 
-        val wrapperRel = mesa.vulkanWrapper ?: DEFAULT_WRAPPER_PATH
-        val wrapperFile = File(runtime.dir, wrapperRel)
+        val wrapperRelative = wrapperRelativePath ?: DEFAULT_WRAPPER_PATH
+        val wrapperFile = File(runtime.dir, wrapperRelative)
         if (wrapperFile.isFile) {
             return SelectedVulkanDriver(VulkanBackend.WRAPPER, wrapperFile)
         }
-        return SelectedVulkanDriver(VulkanBackend.TURNIP, turnipFile)
+        return turnipFile.takeIf { it.isFile }?.let { SelectedVulkanDriver(VulkanBackend.TURNIP, it) }
     }
 
     /**

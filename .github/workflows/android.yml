@@ -60,20 +60,9 @@ jobs:
       - name: Plugin API surface
         run: tools/check-plugin-api.sh
 
-      - name: Format
-        run: ./gradlew --console=plain spotlessCheck
-
-      - name: Lint
-        run: ./gradlew --console=plain lint
-
-      - name: Unit tests
-        run: ./gradlew --console=plain testDebugUnitTest
-
-      - name: Debug APK
-        run: ./gradlew --console=plain assembleDebug
-
-      - name: App release APK (R8)
-        run: ./gradlew --console=plain :app:assembleRelease
+      # One Gradle invocation reuses a single configuration phase and the same task graph.
+      - name: Format, lint, tests, and app APKs
+        run: ./gradlew --console=plain spotlessCheck lint testDebugUnitTest assembleDebug :app:assembleRelease
 
       # Android 15+ may run with 16 KB pages; libamphora_core is linked by us, so RELRO too.
       - name: 16 KB page alignment
@@ -87,8 +76,13 @@ jobs:
         run: |
           ./gradlew --console=plain :sample:assembleDebug :ui:publishToMavenLocal :core:publishToMavenLocal :sdk:publishToMavenLocal :plugin-api:publishToMavenLocal :plugin-host:publishToMavenLocal :plugin-tck:publishToMavenLocal
           ./gradlew --console=plain :sample:assembleDebug -Pamphora.sample.useMavenLocal=true
-          # R8-minified release against the published AAR (G1: shrink must keep the SDK whole).
-          ./gradlew --console=plain :sample:assembleRelease -Pamphora.sample.useMavenLocal=true
+          # The app R8 release APK is built on every PR above. The second sample R8
+          # build is redundant for PR feedback, so reserve it for main/manual verification.
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            ./gradlew --console=plain :sample:assembleRelease -Pamphora.sample.useMavenLocal=true
+          else
+            echo "Skipping sample Release R8 build on pull requests; app Release R8 remains required."
+          fi
 
       - name: Upload reports
         if: failure()
@@ -103,7 +97,9 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
-          name: amphora-debug-${{ github.sha }}
-          path: app/build/outputs/apk/debug/*.apk
+          name: amphora-apks-${{ github.sha }}
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
