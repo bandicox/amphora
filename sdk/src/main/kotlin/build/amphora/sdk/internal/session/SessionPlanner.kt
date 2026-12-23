@@ -8,6 +8,7 @@ import build.amphora.sdk.engine.Component
 import build.amphora.sdk.engine.FixIniPatch
 import build.amphora.sdk.engine.InstalledRuntime
 import build.amphora.sdk.engine.Recipe
+import build.amphora.sdk.engine.VulkanDriverManager
 import build.amphora.sdk.internal.AmphoraPaths
 import build.amphora.sdk.internal.container.DriveMount
 import build.amphora.sdk.internal.container.InstallScriptParser
@@ -63,6 +64,7 @@ internal class SessionPlanner(
     private val gameMode: () -> Int = { SessionPerformance.gameMode(context) },
     private val recipeProvider: (() -> Recipe)? = null,
     private val screen: () -> ScreenSize,
+    private val vulkanDrivers: VulkanDriverManager? = null,
 ) {
     private val initialRecipe: Recipe = recipe
     private val recipe: Recipe get() = recipeProvider?.invoke() ?: initialRecipe
@@ -90,7 +92,15 @@ internal class SessionPlanner(
         val driverPreference =
             resolved.items.firstOrNull { it.spec.id == VulkanDriverRouter.DRIVER_SETTING_ID }?.value
                 ?: VulkanDriverRouter.DRIVER_AUTO
-        val selectedDriver = VulkanDriverRouter.select(runtime, gpuName, adreno, driverPreference)
+        val importedDriver = scopeGame?.id?.let { vulkanDrivers?.selectedForGame(it) }
+        val selectedDriver =
+            VulkanDriverRouter.select(
+                runtime,
+                gpuName,
+                adreno,
+                driverPreference,
+                importedDriver,
+            )
         val config =
             EffectiveConfig.build(
                 resolved,
@@ -250,6 +260,8 @@ internal class SessionPlanner(
             legacyMesaDir.deleteRecursively()
         }
         plan.spec.env["WRAPPER_CACHE_DIR"]?.let { File(it).mkdirs() }
+        plan.spec.env["AMPHORA_VULKAN_CUSTOM_CACHE_DIR"]?.let { File(it).mkdirs() }
+        plan.spec.env["AMPHORA_VULKAN_CUSTOM_D3D_CACHE_DIR"]?.let { File(it).mkdirs() }
         if (VulkanDriverRouter.isWrapperHal(plan.spec.env["WINE_ANDROID_VULKAN_HAL"])) {
             File(plan.cacheDir, VulkanDriverRouter.WRAPPER_MESA_SUBDIR).mkdirs()
             File(plan.cacheDir, VulkanDriverRouter.WRAPPER_D3D_SUBDIR).mkdirs()
