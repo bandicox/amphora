@@ -277,7 +277,7 @@ class VulkanDriverRouterTest {
         val recipe =
             Recipe(
                 id = "test",
-                components = setOf(Component.Wine, Component.Fex),
+                components = setOf(Component.Wine, Component.Fex, Component.Mesa),
                 runtime =
                 RuntimeArtifact(
                     name = "amphora-rt-test",
@@ -322,7 +322,7 @@ class VulkanDriverRouterTest {
         assertTrue(File(plan.cacheDir, "wrapper-mesa").isDirectory)
         assertTrue(File(plan.cacheDir, "wrapper-d3d").isDirectory)
 
-        settings.setGame(game, VulkanDriverRouter.DRIVER_SETTING_ID, VulkanDriverRouter.DRIVER_PANVK)
+        assertNull(settings.setGame(game, VulkanDriverRouter.DRIVER_SETTING_ID, VulkanDriverRouter.DRIVER_PANVK))
         val manuallySelectedPlan = planner.plan(LaunchTarget.Play(game), runtime(), now = 1_500L)
         assertEquals(
             File(runtimeDir, "lib/libvulkan_panfrost.so").path,
