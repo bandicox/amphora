@@ -1351,8 +1351,13 @@ private fun ManualVulkanDriverPanel(
     val graph = LocalAppGraph.current
     val manager = graph.sdk.vulkanDrivers
     val drivers by manager.drivers.collectAsStateWithLifecycle()
-    val selectedId = remember(game.id, drivers, selectedPreference) {
-        if (selectedPreference == "imported") manager.selectedForGame(game.id)?.id else null
+    var selectedId by remember(game.id) {
+        mutableStateOf(
+            if (selectedPreference == "imported") manager.selectedForGame(game.id)?.id else null,
+        )
+    }
+    LaunchedEffect(game.id, drivers, selectedPreference) {
+        selectedId = if (selectedPreference == "imported") manager.selectedForGame(game.id)?.id else null
     }
     val session by graph.sdk.sessions.state.collectAsStateWithLifecycle()
     val canMutateDrivers = session is SessionState.Idle
@@ -1365,6 +1370,7 @@ private fun ManualVulkanDriverPanel(
                     check(manager.selectForGame(game.id, imported.id)) {
                         "Could not save this game's imported driver selection"
                     }
+                    selectedId = imported.id
                     onImportedSelected()
                     graph.messages.show(
                         "Imported ${imported.name} ${imported.version}. GPU compatibility is not verified.",
@@ -1423,6 +1429,7 @@ private fun ManualVulkanDriverPanel(
                             text = if (selectedId == driver.id) "Selected" else "Use",
                             onClick = {
                                 if (manager.selectForGame(game.id, driver.id)) {
+                                    selectedId = driver.id
                                     onImportedSelected()
                                 }
                             },
@@ -1437,6 +1444,7 @@ private fun ManualVulkanDriverPanel(
                                     val wasSelected = selectedId == driver.id
                                     if (manager.removeDriver(driver.id)) {
                                         if (wasSelected) {
+                                            selectedId = null
                                             onImportedCleared()
                                         }
                                         graph.messages.show("Removed ${driver.name}.", Message.Tone.Ok)
