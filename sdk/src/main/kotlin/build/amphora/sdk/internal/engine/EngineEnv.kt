@@ -51,18 +51,24 @@ internal fun engineEnv(
         // Route Adreno 7xx/8xx to Turnip and non-Adreno GPUs to the Vulkan compatibility wrapper.
         val driver = selectedDriver ?: SelectedVulkanDriver(VulkanBackend.TURNIP, File(runtime.dir, mesa.vulkanDriver))
         val isWrapper = driver.backend == VulkanBackend.WRAPPER
+        val isPanvk = driver.backend == VulkanBackend.PANVK
         put("WINE_ANDROID_VULKAN_HAL", driver.halFile.path)
         if (mesa.wgl != null) {
             // Force Zink over Vulkan rather than allowing a silent fallback to softpipe.
             put("GALLIUM_DRIVER", "zink")
         }
         if (cacheDir != null) {
-            if (isWrapper) {
-                // Keep the wrapper's persistent VkPipelineCache and Zink/Mesa cache separate from Turnip.
-                put("WRAPPER_CACHE_DIR", File(cacheDir, VulkanDriverRouter.WRAPPER_CACHE_SUBDIR).path)
-                put("MESA_SHADER_CACHE_DIR", File(cacheDir, VulkanDriverRouter.WRAPPER_MESA_SUBDIR).path)
-            } else {
-                put("MESA_SHADER_CACHE_DIR", cacheDir.path)
+            when {
+                isWrapper -> {
+                    // Keep the wrapper's persistent VkPipelineCache and Zink/Mesa cache separate from Turnip.
+                    put("WRAPPER_CACHE_DIR", File(cacheDir, VulkanDriverRouter.WRAPPER_CACHE_SUBDIR).path)
+                    put("MESA_SHADER_CACHE_DIR", File(cacheDir, VulkanDriverRouter.WRAPPER_MESA_SUBDIR).path)
+                }
+                isPanvk -> {
+                    // PanVK uses a distinct Mesa shader cache from Turnip and the vendor wrapper.
+                    put("MESA_SHADER_CACHE_DIR", File(cacheDir, VulkanDriverRouter.PANVK_MESA_SUBDIR).path)
+                }
+                else -> put("MESA_SHADER_CACHE_DIR", cacheDir.path)
             }
             // Mesa-DB packs compiled shaders into bounded DB parts while honoring
             // MESA_SHADER_CACHE_MAX_SIZE (unlike MESA_DISK_CACHE_SINGLE_FILE, which does not evict).
@@ -81,8 +87,12 @@ internal fun engineEnv(
         }
     }
     if (cacheDir != null) {
-        val isWrapper = selectedDriver?.backend == VulkanBackend.WRAPPER
-        val d3dCacheDir = if (isWrapper) File(cacheDir, VulkanDriverRouter.WRAPPER_D3D_SUBDIR) else cacheDir
+        val d3dCacheDir =
+            when (selectedDriver?.backend) {
+                VulkanBackend.WRAPPER -> File(cacheDir, VulkanDriverRouter.WRAPPER_D3D_SUBDIR)
+                VulkanBackend.PANVK -> File(cacheDir, VulkanDriverRouter.PANVK_D3D_SUBDIR)
+                else -> cacheDir
+            }
         val dosCache = dosPath(d3dCacheDir)
         if (runtime.manifest.vkd3d != null) put("VKD3D_SHADER_CACHE_PATH", dosCache)
         if (runtime.manifest.dxvk != null) put("DXVK_SHADER_CACHE_PATH", dosCache)
