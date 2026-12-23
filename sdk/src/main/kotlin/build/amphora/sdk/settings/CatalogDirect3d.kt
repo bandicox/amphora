@@ -19,6 +19,7 @@ internal fun MutableList<SettingSpec>.addDirect3dSettings() {
                     ChoiceOption("panvk", "FristOneRR PanVK"),
                     ChoiceOption("turnip", "Mesa Turnip"),
                     ChoiceOption("wrapper", "Vulkan Wrapper"),
+                    ChoiceOption("imported", "Imported driver"),
                 ),
             ),
             default = "auto",
