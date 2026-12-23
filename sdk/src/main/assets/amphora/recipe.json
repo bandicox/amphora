@@ -7,7 +7,7 @@
   "runtime": {
     "name": "amphora-wine-11.0-dce50f8c3ee4-fex-727948a-gfx-0a070db0",
     "url": "https://github.com/bandicox/amphora-engine/releases/download/amphora-wine-11.0-dce50f8c3ee4-fex-727948a-gfx-0a070db0-panvk-preview/amphora-wine-11.0-dce50f8c3ee4-fex-727948a-gfx-0a070db0.tar.xz",
-    "sha256": "25609896a8a9426c9f0303ec7c1b747c703c494d59a84bf2472d5eda8ae8e603",
+    "sha256": "25609896a8a9426c9f0303ec7b1c747c703c494d59a84bf2472d5eda8ae8e603",
     "size": 92240300,
     "files": 1805,
     "bytes": 645491628
