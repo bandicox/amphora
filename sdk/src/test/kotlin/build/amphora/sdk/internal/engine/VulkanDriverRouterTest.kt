@@ -90,8 +90,12 @@ class VulkanDriverRouterTest {
         bytes = 1000L,
     )
 
-    private fun runtime(withWrapper: Boolean = true, withPanvk: Boolean = true): InstalledRuntime {
-        val panvkField = if (withPanvk) """"lib/libvulkan_panfrost.so"""" else "null"
+    private fun runtime(
+        withWrapper: Boolean = true,
+        withPanvk: Boolean = true,
+        panvkPath: String = "lib/libvulkan_panfrost.so",
+    ): InstalledRuntime {
+        val panvkField = if (withPanvk) "\"$panvkPath\"" else "null"
         File(runtimeDir, RuntimeManifest.FILE_NAME).writeText(
             """{"mesa":{"vulkanPanvk":$panvkField}}""",
         )
@@ -152,6 +156,16 @@ class VulkanDriverRouterTest {
         assertEquals(VulkanBackend.WRAPPER, selected!!.backend)
         assertEquals(File(runtimeDir, "lib/libvulkan_wrapper.so"), selected.halFile)
         assertEquals(VulkanBackend.WRAPPER, VulkanDriverRouter.select(runtime(), "Mali-G68", null)!!.backend)
+    }
+
+    @Test
+    fun `rejects PanVK paths that escape the runtime root`() {
+        File(runtimeDir.parentFile, "outside/lib").apply { mkdirs() }
+        File(runtimeDir.parentFile, "outside/lib/libvulkan_panfrost.so").writeBytes(ByteArray(128))
+        val rt = runtime(panvkPath = "../outside/lib/libvulkan_panfrost.so")
+        val selected = VulkanDriverRouter.select(rt, "Mali-G57 MC2", null)
+        assertNotNull(selected)
+        assertEquals(VulkanBackend.WRAPPER, selected!!.backend)
     }
 
     @Test
