@@ -73,8 +73,7 @@ internal object VulkanDriverRouter {
      * PanVK metadata is an optional manifest extension. Read it from the verified
      * runtime archive directly instead of widening the public MesaInfo data-class ABI.
      */
-    private fun readPanvkPath(runtime: InstalledRuntime): String? =
-        runCatching {
+    private fun readPanvkPath(runtime: InstalledRuntime): String? = runCatching {
             val runtimeRoot = runtime.dir.canonicalFile
             val manifestFile = File(runtimeRoot, RuntimeManifest.FILE_NAME)
             if (!manifestFile.isFile) {
