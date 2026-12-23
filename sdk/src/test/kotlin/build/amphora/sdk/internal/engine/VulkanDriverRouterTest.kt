@@ -308,6 +308,18 @@ class VulkanDriverRouterTest {
         assertEquals(wrapperHal, capturedEnv["WINE_ANDROID_VULKAN_HAL"])
         assertEquals(wrapperDir, capturedEnv["WRAPPER_CACHE_DIR"])
         assertEquals("amphora-rt-test:wrapper", File(FossilizeReplayer.rootDir(cacheDir), "driver.stamp").readText())
+
+        val panvkCache = File(cacheDir, "panvk-fossilize").apply { mkdirs() }
+        FossilizeReplayer.ensureDirs(panvkCache)
+        File(FossilizeReplayer.poolDir(panvkCache), "cloud.foz").writeBytes(ByteArray(512))
+        val panvkHal = File(runtimeDir, "lib/libvulkan_panfrost.so").path
+        val panvkEnv = mapOf("WINE_ANDROID_VULKAN_HAL" to panvkHal)
+        val panvkOutcome =
+            FossilizeReplayer.prepareIfNeeded(runtime(), panvkCache, panvkEnv) { _, _ ->
+                FossilizeReplayer.ReplayOutcome(ran = true, exitCode = 0, completed = 10, total = 10)
+            }
+        assertTrue(panvkOutcome.ran)
+        assertEquals("amphora-rt-test:panvk", File(FossilizeReplayer.rootDir(panvkCache), "driver.stamp").readText())
     }
 
     @Test
