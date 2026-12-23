@@ -1437,7 +1437,6 @@ private fun ManualVulkanDriverPanel(
                                     val wasSelected = selectedId == driver.id
                                     if (manager.removeDriver(driver.id)) {
                                         if (wasSelected) {
-                                            selectedId = null
                                             onImportedCleared()
                                         }
                                         graph.messages.show("Removed ${driver.name}.", Message.Tone.Ok)
