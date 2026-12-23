@@ -59,7 +59,7 @@
 | 组别 | 决策编号 | 一句话核心约定 |
 |---|---|---|
 | 产品与边界 | **D1–D2, D6, D8, D11, D18** | 单一最佳配方、接口按需加；`:sdk` AAR 独立可嵌入（`:sample` 零 `:ui` 门禁）；详细设置与说明；零兼容旧仓库 `amphora_old`/`imagefs`；三动词非破坏可见性模型 |
-| 引擎与图形 | **D4–D5, D12–D14, D16–D17** | 无手动驱动下拉框（Adreno Turnip 主保 + 非 Adreno Wrapper/实验挂载口）；只用 FEX 不用 Box64；Android 锁 Proton Experimental、macOS 用上游 Wine 12；薄前缀 + `wineserver` COW；每 HWND 一层 + `ASurfaceTransaction`；原生 Android fsync 无锁位图等待表；`winebus` `memfd` 手柄 + `ClipCursor` 相对鼠标 |
+| 引擎与图形 | **D4–D5, D12–D14, D16–D17** | GPU 自动路由为默认，并支持逐游戏选择内置或导入的实验性 Vulkan HAL（导入格式见 VULKAN-DRIVER-IMPORT.md）；只用 FEX 不用 Box64；Android 锁 Proton Experimental、macOS 用上游 Wine 12；薄前缀 + `wineserver` COW；每 HWND 一层 + `ASurfaceTransaction`；原生 Android fsync 无锁位图等待表；`winebus` `memfd` 手柄 + `ClipCursor` 相对鼠标 |
 | 多平台与控制面 | **D7, D19–D21** | Android + macOS Apple Silicon 双端直接分发（暂不做 Linux 桌面、暂不上 Play）；纯 Nix Flake 构建工厂；`core/`（Rust + UniFFI + `wasmi`）托管跨端纯逻辑、文件事务、传输调度解码与沙箱插件运行时，平台层只保留进程/窗口/输入/COW/GPU/原生网络；跨端统一无 `format` target manifest 与 `amphora-channel-v1` 签名通道 |
 | 商店与设置 | **D3, D15** | 核心仓库零第三方商店协议与账号逻辑；D15 四层设置覆盖与界面覆盖提示 |
 
