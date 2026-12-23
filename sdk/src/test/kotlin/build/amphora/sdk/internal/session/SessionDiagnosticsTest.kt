@@ -272,13 +272,17 @@ class SessionDiagnosticsTest {
             parentFile?.mkdirs()
             writeBytes(ByteArray(1024 * 1024))
         }
+        File(cache, "panvk-mesa/index").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(512 * 1024))
+        }
         val summary = SessionDiagnostics.measureCacheSummary(cache, File("/storage/emulated/0/Games/DSP"))
         assertEquals(2L * 1024 * 1024, summary.fexBytes)
         assertEquals(1, summary.fexFiles)
-        assertEquals(1024L * 1024, summary.mesaBytes)
+        assertEquals(1536L * 1024, summary.mesaBytes)
         assertEquals("shared-fuse", summary.storageType)
         assertEquals(
-            "cache-summary: fex=2.0MiB(1) mesa=1.0MiB(1) foz=0.0MiB(0) storage=shared-fuse",
+            "cache-summary: fex=2.0MiB(1) mesa=1.5MiB(2) foz=0.0MiB(0) storage=shared-fuse",
             summary.toLogLine(),
         )
         assertEquals("internal", SessionDiagnostics.classifyStorage(File("/data/user/0/build.amphora/files/games")))
