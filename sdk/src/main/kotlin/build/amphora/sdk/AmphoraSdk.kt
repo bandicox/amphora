@@ -144,11 +144,11 @@ public class AmphoraSdk private constructor(context: Context) {
             }
         }
 
-    /** Imported Vulkan HAL catalog and per-game selections, private to this app. */
-    public val vulkanDrivers: VulkanDriverManager = VulkanDriverManager(app)
-
     /** One log per session: Wine's output plus `amphora:` lines from the SDK. */
     public val logs: LogStore = LogStore(app, paths, io)
+
+    /** Imported Vulkan HAL catalog and per-game selections, private to this app. */
+    public val vulkanDrivers: VulkanDriverManager = VulkanDriverManager(app)
 
     private val probedGpu: Pair<String?, Int?> by lazy { DeviceProbe.probeGpu() }
 
