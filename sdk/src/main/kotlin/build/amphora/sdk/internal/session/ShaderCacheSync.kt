@@ -169,9 +169,10 @@ internal object ShaderCacheSync {
      * Isolates wrapper pools from Turnip pools because the two backends advertise different
      * emulated Vulkan feature sets and pipeline flags.
      */
-    internal fun shaderBucket(manifest: RuntimeManifest): String = shaderBucket(manifest, isWrapper = false)
+    internal fun shaderBucket(manifest: RuntimeManifest): String =
+        shaderBucket(manifest, isWrapper = false, isPanvk = false)
 
-    internal fun shaderBucket(manifest: RuntimeManifest, isWrapper: Boolean): String {
+    internal fun shaderBucket(manifest: RuntimeManifest, isWrapper: Boolean, isPanvk: Boolean = false): String {
         val parts = ArrayList<String>(2)
         manifest.dxvk?.version?.let { v ->
             majorVersion(v)?.let { parts += "dxvk$it" }
@@ -180,7 +181,11 @@ internal object ShaderCacheSync {
             majorVersion(v)?.let { parts += "vkd3d$it" }
         }
         val base = if (parts.isEmpty()) "vk" else parts.joinToString("-")
-        return if (isWrapper) "$base-wrapper" else base
+        return when {
+            isWrapper -> "$base-wrapper"
+            isPanvk -> "$base-panvk"
+            else -> base
+        }
     }
 
     internal fun hasFozMagic(bytes: ByteArray, length: Int = bytes.size): Boolean {
@@ -275,8 +280,10 @@ internal object ShaderCacheSync {
         val scopeFile = File(poolDir, CLOUD_SCOPE)
         val cancelled = { isCancelled() || Thread.currentThread().isInterrupted }
 
-        val isWrapper = VulkanDriverRouter.isWrapperHal(sessionEnv["WINE_ANDROID_VULKAN_HAL"])
-        val bucket = shaderBucket(runtime.manifest, isWrapper)
+        val halPath = sessionEnv["WINE_ANDROID_VULKAN_HAL"]
+        val isWrapper = VulkanDriverRouter.isWrapperHal(halPath)
+        val isPanvk = VulkanDriverRouter.isPanvkHal(halPath)
+        val bucket = shaderBucket(runtime.manifest, isWrapper, isPanvk)
         val scope = "$bucket:$gameKey"
         val storedScope = readTrimmed(scopeFile)
         if (storedScope != null && storedScope != scope) {
@@ -465,6 +472,7 @@ internal object ShaderCacheSync {
         logFilePath: String? = null,
         nowMs: Long = System.currentTimeMillis(),
         isWrapper: Boolean = false,
+        isPanvk: Boolean = false,
     ): PendingUpload {
         val cleanBase = baseUrl?.trim()?.trimEnd('/').orEmpty()
         if (mode != "sync") return PendingUpload("disabled_$mode")
@@ -498,7 +506,7 @@ internal object ShaderCacheSync {
         val request =
             UploadRequest(
                 baseUrl = cleanBase,
-                bucket = shaderBucket(runtime.manifest, isWrapper),
+                bucket = shaderBucket(runtime.manifest, isWrapper, isPanvk),
                 gameId = game.id,
                 exeSha256 = gameKey,
                 exeName = File(game.exePath).name,
