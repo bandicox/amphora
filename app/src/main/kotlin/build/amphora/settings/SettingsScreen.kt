@@ -313,16 +313,6 @@ fun SettingsScreen(gameId: String?, onBack: (() -> Unit)?, initialRecommendedOnl
                                 onImportedCleared = { model.set("graphics.vulkanDriver", "auto") },
                             )
                         }
-                        if (game != null) {
-                            item(key = "manual-vulkan-driver") {
-                                ManualVulkanDriverPanel(
-                                    game = game,
-                                    selectedPreference = state.item("graphics.vulkanDriver")?.value ?: "auto",
-                                    onImportedSelected = { model.set("graphics.vulkanDriver", "imported") },
-                                    onImportedCleared = { model.set("graphics.vulkanDriver", "auto") },
-                                )
-                            }
-                        }
                         liveSession?.let { running ->
                             LiveSessionNotice(
                                 title = running.title,
@@ -493,6 +483,16 @@ fun SettingsScreen(gameId: String?, onBack: (() -> Unit)?, initialRecommendedOnl
                                     )
                                 },
                             )
+                        }
+                        if (game != null) {
+                            item(key = "manual-vulkan-driver") {
+                                ManualVulkanDriverPanel(
+                                    game = game,
+                                    selectedPreference = state.item("graphics.vulkanDriver")?.value ?: "auto",
+                                    onImportedSelected = { model.set("graphics.vulkanDriver", "imported") },
+                                    onImportedCleared = { model.set("graphics.vulkanDriver", "auto") },
+                                )
+                            }
                         }
                         liveSession?.let { running ->
                             item(key = "live-notice") {
