@@ -477,8 +477,8 @@ class SettingsCatalogTest {
             val c = raw[i]
             if (c == '\\' && i + 1 < raw.length) {
                 when (val next = raw[i + 1]) {
-                    'n' -> out.append('\\n')
-                    't' -> out.append('\\t')
+                    'n' -> out.append('\n')
+                    't' -> out.append('\t')
                     '"', '\'', '\\' -> out.append(next)
                     else -> {
                         out.append(c)
