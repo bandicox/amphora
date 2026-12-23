@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import build.amphora.LocalAppGraph
+import build.amphora.Message
 import build.amphora.R
 import build.amphora.sdk.library.Game
 import build.amphora.sdk.session.LaunchTarget
