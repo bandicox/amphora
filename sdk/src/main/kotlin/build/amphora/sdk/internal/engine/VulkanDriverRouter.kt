@@ -1,7 +1,12 @@
 package build.amphora.sdk.internal.engine
 
 import build.amphora.sdk.engine.InstalledRuntime
+import build.amphora.sdk.engine.RuntimeManifest
 import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** Which bundled Vulkan HAL backend the runtime routes a device to. */
 internal enum class VulkanBackend {
@@ -49,7 +54,7 @@ internal object VulkanDriverRouter {
         }
 
         if (isPanvkSupportedGpu(gpu)) {
-            val panvkPath = mesa.vulkanPanvk?.takeIf { it.isNotBlank() }
+            val panvkPath = readPanvkPath(runtime)
             val panvkFile = panvkPath?.let { File(runtime.dir, it) }
             if (panvkFile?.isFile == true) {
                 return SelectedVulkanDriver(VulkanBackend.PANVK, panvkFile)
@@ -63,6 +68,22 @@ internal object VulkanDriverRouter {
         }
         return SelectedVulkanDriver(VulkanBackend.TURNIP, turnipFile)
     }
+
+    /**
+     * PanVK metadata is an optional manifest extension. Read it from the verified
+     * runtime archive directly instead of widening the public MesaInfo data-class ABI.
+     */
+    private fun readPanvkPath(runtime: InstalledRuntime): String? =
+        runCatching {
+            val manifestFile = File(runtime.dir, RuntimeManifest.FILE_NAME)
+            if (!manifestFile.isFile) return null
+            val root = Json.parseToJsonElement(manifestFile.readText()).jsonObject
+            root["mesa"]?.jsonObject
+                ?.get("vulkanPanvk")
+                ?.jsonPrimitive
+                ?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
 
     internal fun isPanvkSupportedGpu(gpu: String?): Boolean {
         val renderer = gpu?.trim()?.takeIf { it.isNotEmpty() } ?: return false
