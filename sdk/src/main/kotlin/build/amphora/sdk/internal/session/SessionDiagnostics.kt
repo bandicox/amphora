@@ -668,12 +668,13 @@ internal class SessionDiagnostics(
             val (fexBytes, fexFiles) = dirSizeBounded(File(cacheDir, "fex-emu"))
             val (mesaMainBytes, mesaMainFiles) = dirSizeBounded(File(cacheDir, "mesa_shader_cache_db"))
             val (mesaWrapBytes, mesaWrapFiles) = dirSizeBounded(File(cacheDir, "wrapper-mesa"))
+            val (mesaPanvkBytes, mesaPanvkFiles) = dirSizeBounded(File(cacheDir, "panvk-mesa"))
             val (fozBytes, fozFiles) = dirSizeBounded(File(cacheDir, "fossilize"))
             return CacheSummary(
                 fexBytes = fexBytes,
                 fexFiles = fexFiles,
-                mesaBytes = mesaMainBytes + mesaWrapBytes,
-                mesaFiles = mesaMainFiles + mesaWrapFiles,
+                mesaBytes = mesaMainBytes + mesaWrapBytes + mesaPanvkBytes,
+                mesaFiles = mesaMainFiles + mesaWrapFiles + mesaPanvkFiles,
                 fozBytes = fozBytes,
                 fozFiles = fozFiles,
                 storageType = classifyStorage(gameDir),
