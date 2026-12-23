@@ -48,7 +48,7 @@ internal fun engineEnv(
     // Pass the host IANA timezone id so ntdll resolves the exact Windows TZ Mapping without /etc/localtime.
     timeZoneId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("TZ", it) }
     runtime.manifest.mesa?.let { mesa ->
-        // Route Adreno 7xx/8xx to Turnip and non-Adreno GPUs to the Vulkan compatibility wrapper.
+        // Route Adreno 7xx/8xx to Turnip, allowlisted Mali-G57 to PanVK, and other GPUs to the wrapper.
         val driver = selectedDriver ?: SelectedVulkanDriver(VulkanBackend.TURNIP, File(runtime.dir, mesa.vulkanDriver))
         val isWrapper = driver.backend == VulkanBackend.WRAPPER
         val isPanvk = driver.backend == VulkanBackend.PANVK
