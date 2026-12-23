@@ -18,6 +18,33 @@ class SessionDiagnosticsTest {
     val temp = TemporaryFolder()
 
     @Test
+    fun `findMappedLibrary confirms the selected Vulkan HAL is mapped by a live process`() {
+        val proc = temp.newFolder("proc-maps")
+        val runtime = temp.newFolder("runtime")
+        val panvk = File(runtime, "lib/libvulkan_panfrost.so").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(1))
+        }
+        File(proc, "200").apply { mkdirs() }
+        File(proc, "200/maps").writeText(
+            "7f000000-7f001000 r-xp 00000000 00:00 0 ${panvk.absolutePath}\n",
+        )
+        File(proc, "201").apply { mkdirs() }
+        File(proc, "201/maps").writeText(
+            "7f000000-7f001000 r-xp 00000000 00:00 0 /system/lib64/libvulkan.so\n",
+        )
+
+        assertEquals(200, SessionDiagnostics.findMappedLibrary(proc, listOf(201, 200), panvk.path))
+        assertNull(
+            SessionDiagnostics.findMappedLibrary(
+                proc,
+                listOf(201),
+                panvk.path,
+            ),
+        )
+    }
+
+    @Test
     fun `readCpuCaps reads policy clusters and identifies OEM cap only when cool`() {
         val sysCpu = temp.newFolder("sys-cpu")
         writePolicy(sysCpu, "policy0", scalingKhz = 1_785_600L, infoKhz = 3_532_800L)
