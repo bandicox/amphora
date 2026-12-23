@@ -1,6 +1,8 @@
 package build.amphora.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -70,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import build.amphora.LocalAppGraph
 import build.amphora.R
+import build.amphora.sdk.library.Game
 import build.amphora.sdk.session.LaunchTarget
 import build.amphora.sdk.session.SessionState
 import build.amphora.sdk.settings.Availability
@@ -222,6 +225,9 @@ fun SettingsScreen(gameId: String?, onBack: (() -> Unit)?, initialRecommendedOnl
                 }
 
             val onInlineSet: (String, String?) -> Unit = { id, value ->
+                if (id == "graphics.vulkanDriver" && value != "imported" && game != null) {
+                    graph.sdk.vulkanDrivers.selectForGame(game.id, null)
+                }
                 val opensCustomSheet = id == SettingsCatalog.RESOLUTION && value == "custom"
                 model.set(id, value, showUndo = !opensCustomSheet)
                 if (opensCustomSheet) {
@@ -299,6 +305,22 @@ fun SettingsScreen(gameId: String?, onBack: (() -> Unit)?, initialRecommendedOnl
                             onSearching = {},
                             searchController = searchController,
                         )
+                        if (game != null) {
+                            ManualVulkanDriverPanel(
+                                game = game,
+                                onImportedSelected = { model.set("graphics.vulkanDriver", "imported") },
+                                onImportedCleared = { model.set("graphics.vulkanDriver", "auto") },
+                            )
+                        }
+                        if (game != null) {
+                            item(key = "manual-vulkan-driver") {
+                                ManualVulkanDriverPanel(
+                                    game = game,
+                                    onImportedSelected = { model.set("graphics.vulkanDriver", "imported") },
+                                    onImportedCleared = { model.set("graphics.vulkanDriver", "auto") },
+                                )
+                            }
+                        }
                         liveSession?.let { running ->
                             LiveSessionNotice(
                                 title = running.title,
@@ -531,7 +553,14 @@ fun SettingsScreen(gameId: String?, onBack: (() -> Unit)?, initialRecommendedOnl
                     context = state.context,
                     showId = state.level != SettingLevel.Basic,
                     wide = wide,
-                    onSet = { value -> inspecting?.let { model.set(it.spec.id, value) } },
+                    onSet = { value ->
+                        inspecting?.let { item ->
+                            if (item.spec.id == "graphics.vulkanDriver" && value != "imported" && game != null) {
+                                graph.sdk.vulkanDrivers.selectForGame(game.id, null)
+                            }
+                            model.set(item.spec.id, value)
+                        }
+                    },
                     onDismiss = { editing = null },
                 )
             }
@@ -1308,3 +1337,122 @@ private val EDGE_BOTTOM_ROOM = 44.dp
 
 /** How far such a column's rows fade out above the system bar. */
 private val EDGE_FADE = 18.dp
+
+
+@Composable
+private fun ManualVulkanDriverPanel(
+    game: Game,
+    onImportedSelected: () -> Unit,
+    onImportedCleared: () -> Unit,
+) {
+    val graph = LocalAppGraph.current
+    val manager = graph.sdk.vulkanDrivers
+    val drivers by manager.drivers.collectAsStateWithLifecycle()
+    var selectedId by remember(game.id, drivers) {
+        mutableStateOf(manager.selectedForGame(game.id)?.id)
+    }
+    val scope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val imported = manager.importDriver(uri)
+                    check(manager.selectForGame(game.id, imported.id)) {
+                        "Could not save this game's imported driver selection"
+                    }
+                    selectedId = imported.id
+                    onImportedSelected()
+                    graph.messages.show(
+                        "Imported ${imported.name} ${imported.version}. GPU compatibility is not verified.",
+                        Message.Tone.Ok,
+                    )
+                } catch (error: Exception) {
+                    graph.messages.show(
+                        "Driver import failed: ${error.message ?: error.javaClass.simpleName}",
+                        Message.Tone.Error,
+                    )
+                }
+            }
+        }
+    }
+
+    Panel(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionHeader(title = "Manual Vulkan Driver")
+            Text(
+                "Import a ZIP package with driver.json or a standalone libvulkan_*.so. Files are copied into Amphora's private storage.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Amphora.colors.textMuted,
+            )
+            AmphoraButton(
+                text = "Import driver (.zip / .so)",
+                onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                size = ButtonSize.Compact,
+                kind = ButtonKind.Primary,
+            )
+            if (drivers.isEmpty()) {
+                Text("No custom drivers imported.", style = MaterialTheme.typography.bodySmall, color = Amphora.colors.textMuted)
+            } else {
+                drivers.forEach { driver ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(driver.name, style = MaterialTheme.typography.bodyMedium, color = Amphora.colors.text)
+                            Text(
+                                "${driver.version} · ${driver.abi} · SHA-256 ${driver.sha256.take(12)}…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Amphora.colors.textMuted,
+                            )
+                            if (driver.supportedGpu.isNotEmpty()) {
+                                Text(
+                                    "Declared GPU: ${driver.supportedGpu.joinToString()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Amphora.colors.textMuted,
+                                )
+                            }
+                        }
+                        AmphoraButton(
+                            text = if (selectedId == driver.id) "Selected" else "Use",
+                            onClick = {
+                                if (manager.selectForGame(game.id, driver.id)) {
+                                    selectedId = driver.id
+                                    onImportedSelected()
+                                }
+                            },
+                            enabled = selectedId != driver.id,
+                            size = ButtonSize.Compact,
+                            kind = if (selectedId == driver.id) ButtonKind.Primary else ButtonKind.Secondary,
+                        )
+                        AmphoraButton(
+                            text = "Remove",
+                            onClick = {
+                                scope.launch {
+                                    val wasSelected = selectedId == driver.id
+                                    if (manager.removeDriver(driver.id)) {
+                                        if (wasSelected) {
+                                            selectedId = null
+                                            onImportedCleared()
+                                        }
+                                        graph.messages.show("Removed ${driver.name}.", Message.Tone.Ok)
+                                    } else {
+                                        graph.messages.show("Could not remove imported driver.", Message.Tone.Error)
+                                    }
+                                }
+                            },
+                            size = ButtonSize.Compact,
+                            kind = ButtonKind.Danger,
+                        )
+                    }
+                }
+            }
+            Text(
+                "Validation checks archive safety and ELF64 AArch64 headers only. It does not prove Vulkan HAL symbols, dependencies, GPU compatibility, or runtime loading.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Amphora.colors.textMuted,
+            )
+        }
+    }
+}
