@@ -96,6 +96,7 @@
 | `ACTIVE` | [`UI-DESIGN-SYSTEM.md`](UI-DESIGN-SYSTEM.md) | `:ui` 组件、Token、动效、顶栏预算与输入法焦点契约 |
 | `ACTIVE` | [`DYNAMIC-CONTENT.md`](DYNAMIC-CONTENT.md) | 三个签名频道（Runtime / Fixes / Shader）的路径、签名域、落盘与发布流程 |
 | `ACTIVE` | [`COMPATIBILITY.md`](COMPATIBILITY.md) | 按引擎归档的真游戏兼容矩阵（数据来自 TRACKING） |
+| `ACTIVE` | [`VULKAN-DRIVER-IMPORT.md`](VULKAN-DRIVER-IMPORT.md) | 手动 Vulkan HAL 导入包格式、校验边界与逐游戏选择 |
 | `PLAYBOOK` | [`research/22-MACOS-AMFI-SIP-DEV-GUIDE.md`](research/22-MACOS-AMFI-SIP-DEV-GUIDE.md) | macOS Apple Silicon 开发期 SIP / AMFI / 4K 页实操手册 |
 | `PLAN / HYPOTHESIS` | [`research/23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md`](research/23-ANDROID-RUNTIME-OPTIMIZATION-AUDIT.md) | Android 底层瓶颈重审与限时实验设计（候选主线 3 的依据） |
 | `DESIGN OPTION` | [`research/26-GOOGLE-PLAY-DISTRIBUTION-FEASIBILITY.md`](research/26-GOOGLE-PLAY-DISTRIBUTION-FEASIBILITY.md) | Google Play `play` flavor 合规蓝图（当前未启用） |
