@@ -12,6 +12,7 @@ import build.amphora.sdk.engine.Recipe
 import build.amphora.sdk.engine.RedistManager
 import build.amphora.sdk.engine.RuntimeManager
 import build.amphora.sdk.engine.RuntimeSource
+import build.amphora.sdk.engine.VulkanDriverManager
 import build.amphora.sdk.internal.AmphoraLog
 import build.amphora.sdk.internal.AmphoraPaths
 import build.amphora.sdk.internal.engine.Downloader
@@ -143,6 +144,9 @@ public class AmphoraSdk private constructor(context: Context) {
             }
         }
 
+    /** Imported Vulkan HAL catalog and per-game selections, private to this app. */
+    public val vulkanDrivers: VulkanDriverManager = VulkanDriverManager(app)
+
     /** One log per session: Wine's output plus `amphora:` lines from the SDK. */
     public val logs: LogStore = LogStore(app, paths, io)
 
@@ -163,7 +167,9 @@ public class AmphoraSdk private constructor(context: Context) {
                 context = app,
                 gpu = { probedGpu },
                 recipeProvider = { activeRecipe.value },
-            ) { screenSize(app) },
+                screen = { screenSize(app) },
+                vulkanDrivers = vulkanDrivers,
+            ),
             prefixes = prefixes,
             library = library,
             logs = logs,
