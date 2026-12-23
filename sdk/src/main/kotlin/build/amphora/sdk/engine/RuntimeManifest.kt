@@ -81,6 +81,10 @@ public data class MesaInfo(
     val vulkanWrapper: String? = null,
     /** Git commit of `amphora-build/wrapper-bionic` packaged as [vulkanWrapper], if present. */
     val wrapperCommit: String? = null,
+    /** Optional FristOneRR PanVK Android kbase HAL, relative to the runtime root. */
+    val vulkanPanvk: String? = null,
+    /** FristOneRR PanVK release version, when [vulkanPanvk] is bundled. */
+    val panvkVersion: String? = null,
 )
 
 /**
