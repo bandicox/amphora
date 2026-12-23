@@ -237,8 +237,9 @@ public class VulkanDriverManager internal constructor(context: Context) {
             it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty)?.take(64)
         }.orEmpty().take(MAX_GPU_LABELS)
         val digest = sha256(hal)
+        // An empty relative path represents libraries stored directly at the package root.
         val libraryDirs = libraries.map { it.parentFile }.distinct()
-            .map { it.relativeTo(packageDir).path }.filter { it.isNotEmpty() }
+            .map { it.relativeTo(packageDir).path }
         writeMetadata(packageDir, name, version, entry, digest, supportedGpu, libraryDirs)
         return ImportedVulkanDriver(
             id = "driver-${digest.take(16)}",
@@ -285,7 +286,8 @@ public class VulkanDriverManager internal constructor(context: Context) {
         val libraryDirs = manifest["libraryDirectories"]?.let { element ->
             (element as? JsonArray)?.mapNotNull { item ->
                 item.jsonPrimitive.contentOrNull?.let { path ->
-                    File(directory, safeArchivePath(path)).canonicalFile.takeIf { file ->
+                    val relative = if (path.isEmpty()) "" else safeArchivePath(path)
+                    File(directory, relative).canonicalFile.takeIf { file ->
                         file.isDirectory && file.toPath().startsWith(directory.canonicalFile.toPath())
                     }
                 }
