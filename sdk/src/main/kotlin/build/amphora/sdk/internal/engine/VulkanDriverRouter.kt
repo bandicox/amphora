@@ -75,16 +75,25 @@ internal object VulkanDriverRouter {
      */
     private fun readPanvkPath(runtime: InstalledRuntime): String? =
         runCatching {
-            val manifestFile = File(runtime.dir, RuntimeManifest.FILE_NAME)
+            val runtimeRoot = runtime.dir.canonicalFile
+            val manifestFile = File(runtimeRoot, RuntimeManifest.FILE_NAME)
             if (!manifestFile.isFile) {
                 null
             } else {
-                val root = Json.parseToJsonElement(manifestFile.readText()).jsonObject
-                root["mesa"]?.jsonObject
-                    ?.get("vulkanPanvk")
-                    ?.jsonPrimitive
-                    ?.contentOrNull
-                    ?.takeIf { it.isNotBlank() }
+                val relativePath =
+                    Json.parseToJsonElement(manifestFile.readText()).jsonObject["mesa"]?.jsonObject
+                        ?.get("vulkanPanvk")
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                        ?.takeIf { path ->
+                            path.isNotBlank() &&
+                                !File(path).isAbsolute &&
+                                path.split('/').none { it.isBlank() || it == "." || it == ".." }
+                        }
+                relativePath?.takeIf { path ->
+                    val candidate = File(runtimeRoot, path).canonicalFile
+                    candidate.toPath().startsWith(runtimeRoot.toPath()) && candidate.isFile
+                }
             }
         }.getOrNull()
 
