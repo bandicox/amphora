@@ -60,6 +60,7 @@ internal class SessionFinalizer(
                 gameId = spec.gameId,
                 logFile = logFile,
                 isWrapper = VulkanDriverRouter.isWrapperHal(spec.env["WINE_ANDROID_VULKAN_HAL"]),
+                isPanvk = VulkanDriverRouter.isPanvkHal(spec.env["WINE_ANDROID_VULKAN_HAL"]),
                 log = sessionLog::line,
             )
         }
