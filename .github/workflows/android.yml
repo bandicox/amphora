@@ -52,17 +52,18 @@ jobs:
           python3 -m unittest discover -s tools/mcp -p 'test_*.py'
           python3 -m unittest discover -s tools/device -p 'test_*.py'
 
-      # Guard :sdk public API surface against accidental drift (update intentionally via tools/check-sdk-api.sh --update).
-      - name: SDK API surface
-        run: tools/check-sdk-api.sh
-
       # Guard :plugin-api AIDL/Kotlin contract (append-only via --update; intentional breaks via --update --force-breaking).
       - name: Plugin API surface
         run: tools/check-plugin-api.sh
 
       # One Gradle invocation reuses a single configuration phase and the same task graph.
+      # :app:assembleRelease also produces the SDK release classes.jar consumed by the API guard.
       - name: Format, lint, tests, and app APKs
         run: ./gradlew --console=plain spotlessCheck lint testDebugUnitTest assembleDebug :app:assembleRelease
+
+      # Reuse the :sdk:syncReleaseLibJars output above; do not start a second Gradle build.
+      - name: SDK API surface
+        run: AMPHORA_SDK_API_NO_BUILD=1 tools/check-sdk-api.sh
 
       # Android 15+ may run with 16 KB pages; libamphora_core is linked by us, so RELRO too.
       - name: 16 KB page alignment
