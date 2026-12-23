@@ -78,6 +78,7 @@ internal data class WineProcessSample(
 
 internal data class WineProcessMetrics(
     val processCount: Int,
+    val pids: List<Int> = emptyList(),
     val totalRssMiB: Long,
     val totalPssMiB: Long?,
     val totalSwapPssMiB: Long,
@@ -213,6 +214,8 @@ internal class SessionDiagnostics(
     private val clkTck: Long = safeClkTck(),
     private val readVramMiB: () -> WineDriver.VramStatsMiB? = { null },
     private val readRenderInfo: () -> RenderInfo? = { null },
+    /** Exact PanVK HAL selected for this session; null for every other backend. */
+    private val expectedPanvkPath: String? = null,
 ) {
     private var lastLoggedPrimePercent: Int = -1
     private var lowestCap: CpuCapSnapshot? = null
@@ -240,6 +243,7 @@ internal class SessionDiagnostics(
     private var peakTopThreads: List<ThreadCpu> = emptyList()
     private var peakTopThreadsLabel: String? = null
     private var peakTopThreadsSumMs: Long = 0L
+    private var panvkLoadObserved: Boolean = false
 
     private var warnedMem512: Boolean = false
     private var warnedMem256: Boolean = false
@@ -270,6 +274,9 @@ internal class SessionDiagnostics(
     /** Initial baseline sample when `:wine` starts (call on IO dispatcher). */
     @Synchronized
     fun sampleStart(thermalStatus: Int) {
+        expectedPanvkPath?.let { path ->
+            log("vulkan-driver-selected: backend=panvk library=${File(path).name}")
+        }
         val cap = readCpuCaps(sysCpuDir)
         if (cap != null) {
             val oemCapped = isOemCapped(cap, thermalStatus)
@@ -325,6 +332,17 @@ internal class SessionDiagnostics(
             if (procMetrics.totalSwapPssMiB > peakWineSwapPssMiB) peakWineSwapPssMiB = procMetrics.totalSwapPssMiB
             if (procMetrics.totalReadBytes > peakReadBytes) peakReadBytes = procMetrics.totalReadBytes
             if (procMetrics.totalWriteBytes > peakWriteBytes) peakWriteBytes = procMetrics.totalWriteBytes
+
+            if (!panvkLoadObserved && expectedPanvkPath != null) {
+                val loadedPid = findMappedLibrary(procDir, procMetrics.pids, expectedPanvkPath)
+                if (loadedPid != null) {
+                    panvkLoadObserved = true
+                    log(
+                        "vulkan-driver-load: backend=panvk status=loaded " +
+                            "pid=$loadedPid library=${File(expectedPanvkPath).name}",
+                    )
+                }
+            }
 
             val primary = procMetrics.primary
             if (primary != null) {
@@ -628,6 +646,7 @@ internal class SessionDiagnostics(
                     ?: samples.maxByOrNull { it.rssMiB }
             return WineProcessMetrics(
                 processCount = samples.size,
+                pids = samples.map { it.pid },
                 totalRssMiB = samples.sumOf { it.rssMiB },
                 totalPssMiB = if (hasPss) samples.sumOf { it.pssMiB ?: it.rssMiB } else null,
                 totalSwapPssMiB = samples.sumOf { it.swapPssMiB },
@@ -635,6 +654,27 @@ internal class SessionDiagnostics(
                 totalWriteBytes = samples.sumOf { it.writeBytes },
                 primary = primary,
             )
+        }
+
+        /**
+         * Returns the first PID whose /proc/<pid>/maps contains [expectedPath].
+         * This proves the loader mapped the selected driver into a live Wine/game process;
+         * a manifest entry or selected HAL path alone does not.
+         */
+        internal fun findMappedLibrary(procDir: File, pids: List<Int>, expectedPath: String): Int? {
+            val expected = runCatching { File(expectedPath).canonicalPath }
+                .getOrDefault(File(expectedPath).absolutePath)
+            for (pid in pids) {
+                if (pid <= 1) continue
+                val maps = readSmallText(File(File(procDir, pid.toString()), "maps")) ?: continue
+                val mapped = maps.lineSequence().any { line ->
+                    val path = line.trim().substringAfterLast(' ').removeSuffix(" (deleted)")
+                    val canonical = runCatching { File(path).canonicalPath }.getOrDefault(path)
+                    path == expectedPath || canonical == expected
+                }
+                if (mapped) return pid
+            }
+            return null
         }
 
         /** Reads Top-[limit] threads by cumulative CPU time (`utime + stime`) from `/proc/<pid>/task/<tid>/stat`. */
