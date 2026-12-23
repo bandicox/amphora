@@ -363,6 +363,7 @@ fn add_direct3d(out: &mut Vec<SettingSpec>) {
                 opt("panvk", "FristOneRR PanVK", None),
                 opt("turnip", "Mesa Turnip", None),
                 opt("wrapper", "Vulkan Wrapper", None),
+                opt("imported", "Imported driver", None),
             ],
         },
         default_value: "auto".to_owned(),
