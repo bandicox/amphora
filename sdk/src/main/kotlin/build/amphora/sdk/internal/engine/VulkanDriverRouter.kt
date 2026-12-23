@@ -73,29 +73,28 @@ internal object VulkanDriverRouter {
      * PanVK metadata is an optional manifest extension. Read it from the verified
      * runtime archive directly instead of widening the public MesaInfo data-class ABI.
      */
-    private fun readPanvkPath(runtime: InstalledRuntime): String? =
-        runCatching {
-            val runtimeRoot = runtime.dir.canonicalFile
-            val manifestFile = File(runtimeRoot, RuntimeManifest.FILE_NAME)
-            if (!manifestFile.isFile) {
-                null
-            } else {
-                val relativePath =
-                    Json.parseToJsonElement(manifestFile.readText()).jsonObject["mesa"]?.jsonObject
-                        ?.get("vulkanPanvk")
-                        ?.jsonPrimitive
-                        ?.contentOrNull
-                        ?.takeIf { path ->
-                            path.isNotBlank() &&
-                                !File(path).isAbsolute &&
-                                path.split('/').none { it.isBlank() || it == "." || it == ".." }
-                        }
-                relativePath?.takeIf { path ->
-                    val candidate = File(runtimeRoot, path).canonicalFile
-                    candidate.toPath().startsWith(runtimeRoot.toPath()) && candidate.isFile
-                }
+    private fun readPanvkPath(runtime: InstalledRuntime): String? = runCatching {
+        val runtimeRoot = runtime.dir.canonicalFile
+        val manifestFile = File(runtimeRoot, RuntimeManifest.FILE_NAME)
+        if (!manifestFile.isFile) {
+            null
+        } else {
+            val relativePath =
+                Json.parseToJsonElement(manifestFile.readText()).jsonObject["mesa"]?.jsonObject
+                    ?.get("vulkanPanvk")
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+                    ?.takeIf { path ->
+                        path.isNotBlank() &&
+                            !File(path).isAbsolute &&
+                            path.split('/').none { it.isBlank() || it == "." || it == ".." }
+                    }
+            relativePath?.takeIf { path ->
+                val candidate = File(runtimeRoot, path).canonicalFile
+                candidate.toPath().startsWith(runtimeRoot.toPath()) && candidate.isFile
             }
-        }.getOrNull()
+        }
+    }.getOrNull()
 
     internal fun isPanvkSupportedGpu(gpu: String?): Boolean {
         val renderer = gpu?.trim()?.takeIf { it.isNotEmpty() } ?: return false
