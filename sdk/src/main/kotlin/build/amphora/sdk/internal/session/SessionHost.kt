@@ -495,7 +495,7 @@ internal object SessionHost : WindowTree.Events {
                 readVramMiB = WineDriver::vramStatsMiB,
                 readRenderInfo = WineDriver::renderInfo,
                 expectedPanvkPath =
-                    spec.env["WINE_ANDROID_VULKAN_HAL"]?.takeIf { VulkanDriverRouter.isPanvkHal(it) },
+                spec.env["WINE_ANDROID_VULKAN_HAL"]?.takeIf { VulkanDriverRouter.isPanvkHal(it) },
             )
         diagnostics = diag
         diagnosticsJob?.cancel()
