@@ -5,8 +5,8 @@ import java.io.IOException
 /** Pure package checks shared with unit tests; these checks are not a Vulkan ABI certification. */
 internal object VulkanDriverPackageValidation {
     fun archivePath(path: String): String {
-        if (path.isBlank() || path.startsWith('/') || path.startsWith('\\\\') || path.contains('\\\\') ||
-            path.contains(':') || path.contains('\\u0000')
+        if (path.isBlank() || path.startsWith('/') || path.startsWith('\\') || path.contains('\\') ||
+            path.contains(':') || path.contains('\u0000')
         ) throw IOException("Unsafe path in driver archive")
         val parts = path.split('/')
         if (parts.any { it.isBlank() || it == "." || it == ".." }) {
