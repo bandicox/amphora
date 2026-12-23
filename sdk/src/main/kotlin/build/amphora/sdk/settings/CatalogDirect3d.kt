@@ -34,7 +34,8 @@ internal fun MutableList<SettingSpec>.addDirect3dSettings() {
                     "an incompatible driver can cause rendering artifacts, a black screen, or a failed launch. " +
                     "The selection is stored per game.",
                 rationaleRes = R.string.amphora_set_vulkan_driver_rationale,
-                verify = "Session log: vulkan-driver-load reports the selected backend and whether its library was loaded.",
+                verify =
+                    "Session log: vulkan-driver-load reports the selected backend and whether its library was loaded.",
                 verifyRes = R.string.amphora_set_vulkan_driver_verify,
             ),
             targets = listOf("WINE_ANDROID_VULKAN_HAL"),
