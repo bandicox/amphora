@@ -3,20 +3,23 @@ package build.amphora.sdk.engine
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -41,29 +44,28 @@ public data class ImportedVulkanDriver(
  * Imports custom Vulkan HALs through Android's document picker.
  *
  * ZIP packages must include a root driver.json (schemaVersion=1) with name, version,
- * abi="arm64-v8a", and entry. Only shared libraries, the manifest, and plain-text
- * license/readme files are accepted. A standalone .so must be named libvulkan_*.so.
+ * abi="arm64-v8a", and entry. Only shared libraries, the manifest, and text license/readme
+ * files are accepted. A standalone library must be named libvulkan_*.so.
  *
- * Import validates archive paths, size limits and the ELF64/AArch64 header. It does
- * not prove Vulkan HAL ABI completeness, symbol availability, dependency resolution,
- * GPU compatibility, or successful runtime loading.
+ * Import validates archive paths, size limits and the ELF64/AArch64 header. It does not
+ * prove Vulkan HAL ABI completeness, symbol availability, dependency resolution, GPU
+ * compatibility, or successful runtime loading.
  */
 public class VulkanDriverManager internal constructor(context: Context) {
     private val app = context.applicationContext
     private val root = File(app.filesDir, "amphora/vulkan-drivers")
     private val selectionsFile = File(root, "selections.json")
     private val lock = Any()
-    private val installed = AtomicReference<List<ImportedVulkanDriver>>(emptyList())
-    private val _drivers = kotlinx.coroutines.flow.MutableStateFlow<List<ImportedVulkanDriver>>(emptyList())
+    private val _drivers = MutableStateFlow<List<ImportedVulkanDriver>>(emptyList())
 
     /** Currently installed imported drivers, refreshed after every mutation. */
-    public val drivers: kotlinx.coroutines.flow.StateFlow<List<ImportedVulkanDriver>> = _drivers
+    public val drivers: StateFlow<List<ImportedVulkanDriver>> = _drivers
 
     init {
         refresh()
     }
 
-    /** Imports a .zip package or a standalone libvulkan_*.so into app-private storage. */
+    /** Imports a .zip package or standalone libvulkan_*.so into app-private storage. */
     public suspend fun importDriver(uri: Uri): ImportedVulkanDriver = withContext(Dispatchers.IO) {
         root.mkdirs()
         val work = File(root, ".import-${UUID.randomUUID()}").apply { mkdirs() }
@@ -72,9 +74,7 @@ public class VulkanDriverManager internal constructor(context: Context) {
             val input = app.contentResolver.openInputStream(uri)
                 ?: throw IOException("Android could not open the selected file")
             input.use { source ->
-                FileOutputStream(incoming).use { target ->
-                    copyLimited(source, target, MAX_ARCHIVE_BYTES)
-                }
+                FileOutputStream(incoming).use { target -> copyLimited(source, target, MAX_ARCHIVE_BYTES) }
             }
             val signature = ByteArray(4)
             FileInputStream(incoming).use { it.read(signature) }
@@ -82,7 +82,13 @@ public class VulkanDriverManager internal constructor(context: Context) {
                 signature.contentEquals(ZIP_LOCAL_HEADER) ||
                     signature.contentEquals(ZIP_EMPTY_ARCHIVE) ||
                     signature.contentEquals(ZIP_SPANNED_HEADER) -> importZip(incoming, work)
-                signature.contentEquals(ELF_MAGIC) -> importStandalone(incoming, work)
+                signature.contentEquals(ELF_MAGIC) -> {
+                    val sourceName = displayName(uri)
+                    if (!sourceName.matches(Regex("libvulkan_[A-Za-z0-9_.+-]+\\.so"))) {
+                        throw IOException("A standalone library must be named libvulkan_*.so")
+                    }
+                    importStandalone(incoming, work, sourceName)
+                }
                 else -> throw IOException("Unsupported file. Select a driver .zip or libvulkan_*.so")
             }
             val destination = File(root, driver.id)
@@ -95,8 +101,6 @@ public class VulkanDriverManager internal constructor(context: Context) {
             )
             refresh()
             committed
-        } catch (error: Exception) {
-            throw error
         } finally {
             work.deleteRecursively()
         }
@@ -104,7 +108,7 @@ public class VulkanDriverManager internal constructor(context: Context) {
 
     /** Selects an imported driver for one game. Pass null to clear the imported override. */
     public fun selectForGame(gameId: String, driverId: String?): Boolean = synchronized(lock) {
-        if (!SAFE_ID.matches(gameId)) return false
+        if (!SAFE_GAME_ID.matches(gameId)) return false
         if (driverId != null && _drivers.value.none { it.id == driverId }) return false
         val selections = readSelections().toMutableMap()
         if (driverId == null) selections.remove(gameId) else selections[gameId] = driverId
@@ -118,7 +122,7 @@ public class VulkanDriverManager internal constructor(context: Context) {
         return _drivers.value.firstOrNull { it.id == id }
     }
 
-    /** Removes one imported package and clears any per-game selections that reference it. */
+    /** Removes one imported package and clears every per-game selection that references it. */
     public suspend fun removeDriver(driverId: String): Boolean = withContext(Dispatchers.IO) {
         if (!SAFE_ID.matches(driverId)) return@withContext false
         synchronized(lock) {
@@ -133,39 +137,28 @@ public class VulkanDriverManager internal constructor(context: Context) {
         }
     }
 
-    /** Re-reads the on-disk driver catalog. */
+    /** Re-reads the on-disk driver catalog, discarding incomplete or modified packages. */
     public fun refresh() {
-        val entries = root.listFiles().orEmpty()
+        _drivers.value = root.listFiles().orEmpty()
             .filter { it.isDirectory && SAFE_ID.matches(it.name) }
             .mapNotNull(::readInstalled)
             .sortedBy { it.name.lowercase() }
-        installed.set(entries)
-        _drivers.value = entries
     }
 
-    private fun importStandalone(source: File, work: File): ImportedVulkanDriver {
+    private fun importStandalone(source: File, work: File, sourceName: String): ImportedVulkanDriver {
         if (source.length() > MAX_SO_BYTES) throw IOException("Driver library exceeds the 128 MiB limit")
-        val name = "libvulkan_imported.so"
         val packageDir = File(work, "package").apply { mkdirs() }
-        val target = File(packageDir, name)
+        val target = File(packageDir, sourceName)
         source.copyTo(target)
         validateElf(target)
         val digest = sha256(target)
-        writeMetadata(
-            packageDir,
-            name = "Imported Vulkan HAL",
-            version = "standalone",
-            entry = name,
-            digest = digest,
-            supportedGpu = emptyList(),
-            libraryDirs = emptyList(),
-        )
+        writeMetadata(packageDir, "Imported Vulkan HAL", "standalone", sourceName, digest, emptyList(), emptyList())
         return ImportedVulkanDriver(
             id = "driver-${digest.take(16)}",
             name = "Imported Vulkan HAL",
             version = "standalone",
             abi = ABI_ARM64,
-            entry = name,
+            entry = sourceName,
             sha256 = digest,
             directory = packageDir,
             libraryDirectories = emptyList(),
@@ -178,11 +171,11 @@ public class VulkanDriverManager internal constructor(context: Context) {
         var count = 0
         ZipInputStream(FileInputStream(source).buffered()).use { zip ->
             while (true) {
-                val entry = zip.nextEntry ?: break
+                val zipEntry = zip.nextEntry ?: break
                 count++
                 if (count > MAX_ENTRIES) throw IOException("Driver archive contains too many entries")
-                val relative = safeArchivePath(entry.name)
-                if (entry.isDirectory) {
+                val relative = safeArchivePath(zipEntry.name.trimEnd('/'))
+                if (zipEntry.isDirectory) {
                     File(packageDir, relative).apply {
                         if (!canonicalFile.toPath().startsWith(packageDir.canonicalFile.toPath())) {
                             throw IOException("Archive path escapes the package directory")
@@ -192,9 +185,10 @@ public class VulkanDriverManager internal constructor(context: Context) {
                     zip.closeEntry()
                     continue
                 }
+                val leaf = relative.substringAfterLast('/')
                 if (relative != MANIFEST_NAME && !relative.endsWith(".so") &&
-                    !relative.substringAfterLast('/').startsWith("LICENSE") &&
-                    !relative.substringAfterLast('/").startsWith("README")
+                    !leaf.startsWith("LICENSE", ignoreCase = true) &&
+                    !leaf.startsWith("README", ignoreCase = true)
                 ) {
                     throw IOException("Unsupported file in driver package: $relative")
                 }
@@ -224,8 +218,9 @@ public class VulkanDriverManager internal constructor(context: Context) {
             ?.takeIf { it.isNotEmpty() && it.length <= 80 } ?: throw IOException("driver.json needs a valid name")
         val version = manifest["version"]?.jsonPrimitive?.contentOrNull?.trim()
             ?.takeIf { it.isNotEmpty() && it.length <= 40 } ?: throw IOException("driver.json needs a valid version")
-        val abi = manifest["abi"]?.jsonPrimitive?.contentOrNull
-        if (abi != ABI_ARM64) throw IOException("Only ABI arm64-v8a is supported")
+        if (manifest["abi"]?.jsonPrimitive?.contentOrNull != ABI_ARM64) {
+            throw IOException("Only ABI arm64-v8a is supported")
+        }
         val minApi = manifest["minApi"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
         if (minApi > Build.VERSION.SDK_INT) throw IOException("Driver requires Android API $minApi")
         val entry = safeArchivePath(
@@ -237,12 +232,13 @@ public class VulkanDriverManager internal constructor(context: Context) {
         val libraries = packageDir.walkTopDown().filter { it.isFile && it.extension == "so" }.toList()
         if (libraries.isEmpty() || libraries.size > MAX_SO_COUNT) throw IOException("Invalid shared-library count")
         libraries.forEach(::validateElf)
-        val supportedGpu = manifest["supportedGpu"]?.jsonArray?.mapNotNull {
+        val gpuArray = manifest["supportedGpu"] as? JsonArray
+        val supportedGpu = gpuArray?.mapNotNull {
             it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty)?.take(64)
         }.orEmpty().take(MAX_GPU_LABELS)
         val digest = sha256(hal)
-        val libraryDirs = libraries.map { it.parentFile }.distinct().map { it.relativeTo(packageDir).path }
-            .filter { it.isNotEmpty() }
+        val libraryDirs = libraries.map { it.parentFile }.distinct()
+            .map { it.relativeTo(packageDir).path }.filter { it.isNotEmpty() }
         writeMetadata(packageDir, name, version, entry, digest, supportedGpu, libraryDirs)
         return ImportedVulkanDriver(
             id = "driver-${digest.take(16)}",
@@ -273,23 +269,25 @@ public class VulkanDriverManager internal constructor(context: Context) {
             put("abi", ABI_ARM64)
             put("entry", entry)
             put("sha256", digest)
-            putJsonArray("supportedGpu") { supportedGpu.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }
-            putJsonArray("libraryDirectories") { libraryDirs.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }
+            putJsonArray("supportedGpu") { supportedGpu.forEach { add(JsonPrimitive(it)) } }
+            putJsonArray("libraryDirectories") { libraryDirs.forEach { add(JsonPrimitive(it)) } }
         }
         File(directory, MANIFEST_NAME).writeText(metadata.toString())
     }
 
     private fun readInstalled(directory: File): ImportedVulkanDriver? = runCatching {
         val manifest = Json.parseToJsonElement(File(directory, MANIFEST_NAME).readText()).jsonObject
-        val entry = manifest.getValue("entry").jsonPrimitive.content
+        val entry = safeArchivePath(manifest.getValue("entry").jsonPrimitive.content)
         val abi = manifest.getValue("abi").jsonPrimitive.content
         val hal = File(directory, entry).canonicalFile
         require(abi == ABI_ARM64 && hal.isFile && hal.toPath().startsWith(directory.canonicalFile.toPath()))
         require(sha256(hal) == manifest.getValue("sha256").jsonPrimitive.content)
-        val libraryDirs = manifest["libraryDirectories"]?.jsonArray?.mapNotNull {
-            it.jsonPrimitive.contentOrNull?.let { path ->
-                File(directory, path).canonicalFile.takeIf { f ->
-                    f.isDirectory && f.toPath().startsWith(directory.canonicalFile.toPath())
+        val libraryDirs = manifest["libraryDirectories"]?.let { element ->
+            (element as? JsonArray)?.mapNotNull { item ->
+                item.jsonPrimitive.contentOrNull?.let { path ->
+                    File(directory, safeArchivePath(path)).canonicalFile.takeIf { file ->
+                        file.isDirectory && file.toPath().startsWith(directory.canonicalFile.toPath())
+                    }
                 }
             }
         }.orEmpty()
@@ -302,7 +300,7 @@ public class VulkanDriverManager internal constructor(context: Context) {
             sha256 = manifest.getValue("sha256").jsonPrimitive.content,
             directory = directory,
             libraryDirectories = libraryDirs,
-            supportedGpu = manifest["supportedGpu"]?.jsonArray?.mapNotNull {
+            supportedGpu = (manifest["supportedGpu"] as? JsonArray)?.mapNotNull {
                 it.jsonPrimitive.contentOrNull
             }.orEmpty(),
         )
@@ -317,11 +315,11 @@ public class VulkanDriverManager internal constructor(context: Context) {
     private fun writeSelections(values: Map<String, String>) {
         root.mkdirs()
         val payload = buildJsonObject { values.forEach { (game, driver) -> put(game, driver) } }
-        val temp = File(root, "selections.json.tmp")
-        temp.writeText(payload.toString())
-        if (!temp.renameTo(selectionsFile)) {
+        val temporary = File(root, "selections.json.tmp")
+        temporary.writeText(payload.toString())
+        if (!temporary.renameTo(selectionsFile)) {
             selectionsFile.delete()
-            if (!temp.renameTo(selectionsFile)) throw IOException("Could not save driver selections")
+            if (!temporary.renameTo(selectionsFile)) throw IOException("Could not save driver selections")
         }
     }
 
@@ -330,7 +328,9 @@ public class VulkanDriverManager internal constructor(context: Context) {
             throw IOException("Invalid shared library size: ${file.name}")
         }
         val header = ByteArray(20)
-        FileInputStream(file).use { if (it.read(header) != header.size) throw IOException("Truncated ELF header") }
+        FileInputStream(file).use {
+            if (it.read(header) != header.size) throw IOException("Truncated ELF header")
+        }
         if (!header.copyOfRange(0, 4).contentEquals(ELF_MAGIC) ||
             header[4].toInt() != 2 || header[5].toInt() != 1 ||
             (header[18].toInt() and 0xff) != 183 || header[19].toInt() != 0
@@ -350,6 +350,15 @@ public class VulkanDriverManager internal constructor(context: Context) {
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun displayName(uri: Uri): String {
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                return cursor.getString(0).orEmpty()
+            }
+        }
+        return uri.lastPathSegment.orEmpty()
     }
 
     private fun copyLimited(input: java.io.InputStream, output: java.io.OutputStream, limit: Long): Long {
@@ -388,6 +397,7 @@ public class VulkanDriverManager internal constructor(context: Context) {
         private const val MAX_GPU_LABELS = 16
         private const val COPY_BUFFER = 64 * 1024
         private val SAFE_ID = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}")
+        private val SAFE_GAME_ID = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
         private val ELF_MAGIC = byteArrayOf(0x7f, 0x45, 0x4c, 0x46)
         private val ZIP_LOCAL_HEADER = byteArrayOf(0x50, 0x4b, 0x03, 0x04)
         private val ZIP_EMPTY_ARCHIVE = byteArrayOf(0x50, 0x4b, 0x05, 0x06)
