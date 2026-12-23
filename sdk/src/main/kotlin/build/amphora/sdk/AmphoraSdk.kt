@@ -136,6 +136,7 @@ public class AmphoraSdk private constructor(context: Context) {
         GameLibrary(paths, io, scope, sessionBusy = { sessions.isBusy() }, context = app) { game, remaining ->
             sessions.cancelShaderUploads(game.id)
             settings.forget(game.id)
+            vulkanDrivers.selectForGame(game.id, null)
             val shared = game.prefixId == Game.DEFAULT_PREFIX || remaining.any { it.prefixId == game.prefixId }
             if (!shared) prefixes.delete(game.prefixId)
             withContext(io) {
