@@ -1,5 +1,6 @@
 package build.amphora.sdk.internal.engine
 
+import build.amphora.sdk.engine.ImportedVulkanDriver
 import build.amphora.sdk.engine.InstalledRuntime
 import build.amphora.sdk.engine.RuntimeManifest
 import java.io.File
@@ -18,10 +19,19 @@ internal enum class VulkanBackend {
 
     /** Mesa Vulkan wrapper over the vendor HAL for other GPUs. */
     WRAPPER,
+
+    /** User-imported ARM64 Vulkan HAL. */
+    CUSTOM,
 }
 
 /** Resolved Vulkan HAL backend and on-disk library path for a session. */
-internal data class SelectedVulkanDriver(val backend: VulkanBackend, val halFile: File, val warning: String? = null)
+internal data class SelectedVulkanDriver(
+    val backend: VulkanBackend,
+    val halFile: File,
+    val warning: String? = null,
+    val driverId: String? = null,
+    val libraryDirectories: List<File> = emptyList(),
+)
 
 /**
  * Deterministic GPU routing:
@@ -41,6 +51,7 @@ internal object VulkanDriverRouter {
     internal const val DRIVER_PANVK = "panvk"
     internal const val DRIVER_TURNIP = "turnip"
     internal const val DRIVER_WRAPPER = "wrapper"
+    internal const val DRIVER_IMPORTED = "imported"
 
     internal const val WRAPPER_CACHE_SUBDIR = "wrapper"
     internal const val WRAPPER_MESA_SUBDIR = "wrapper-mesa"
@@ -56,6 +67,7 @@ internal object VulkanDriverRouter {
         gpu: String?,
         adreno: Int?,
         preference: String = DRIVER_AUTO,
+        importedDriver: ImportedVulkanDriver? = null,
     ): SelectedVulkanDriver? {
         val mesa = runtime.manifest.mesa ?: return null
         if (preference == DRIVER_AUTO) {
@@ -75,6 +87,22 @@ internal object VulkanDriverRouter {
                     .takeIf { it.isFile }
                     ?.let { SelectedVulkanDriver(VulkanBackend.WRAPPER, it) }
             }
+            DRIVER_IMPORTED -> importedDriver?.let { imported ->
+                val root = imported.directory.canonicalFile
+                val hal = File(root, imported.entry).canonicalFile
+                if (!hal.isFile || !hal.toPath().startsWith(root.toPath())) {
+                    null
+                } else {
+                    SelectedVulkanDriver(
+                        backend = VulkanBackend.CUSTOM,
+                        halFile = hal,
+                        driverId = imported.id,
+                        libraryDirectories = imported.libraryDirectories.filter { directory ->
+                            directory.isDirectory && directory.canonicalFile.toPath().startsWith(root.toPath())
+                        },
+                    )
+                }
+            }
             else -> return selectAutomatic(runtime, mesa.vulkanDriver, mesa.vulkanWrapper, gpu, adreno)
         }
 
@@ -84,6 +112,7 @@ internal object VulkanDriverRouter {
                 DRIVER_PANVK -> "PanVK"
                 DRIVER_TURNIP -> "Turnip"
                 DRIVER_WRAPPER -> "Vulkan Wrapper"
+                DRIVER_IMPORTED -> "Imported driver"
                 else -> preference
             }
             return automatic.copy(
@@ -97,6 +126,11 @@ internal object VulkanDriverRouter {
                 "PanVK was forced on GPU '${gpu ?: "unknown"}'; the tested allowlist is Mali-G57."
             selected.backend == VulkanBackend.TURNIP && (adreno == null || adreno !in 700..899) ->
                 "Turnip was forced on GPU '${gpu ?: "unknown"}'; this runtime's tested target is Adreno 7xx/8xx."
+            selected.backend == VulkanBackend.CUSTOM && importedDriver?.supportedGpu.orEmpty().isNotEmpty() &&
+                importedDriver!!.supportedGpu.none { supported -> gpu?.contains(supported, ignoreCase = true) == true } ->
+                "Imported driver does not list GPU '${gpu ?: "unknown"}' as supported."
+            selected.backend == VulkanBackend.CUSTOM ->
+                "Imported driver compatibility is unverified; ELF header validation does not prove Vulkan HAL support."
             else -> null
         }
         return selected.copy(warning = compatibilityWarning)
