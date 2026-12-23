@@ -308,6 +308,7 @@ fun SettingsScreen(gameId: String?, onBack: (() -> Unit)?, initialRecommendedOnl
                         if (game != null) {
                             ManualVulkanDriverPanel(
                                 game = game,
+                                selectedPreference = state.item("graphics.vulkanDriver")?.value ?: "auto",
                                 onImportedSelected = { model.set("graphics.vulkanDriver", "imported") },
                                 onImportedCleared = { model.set("graphics.vulkanDriver", "auto") },
                             )
@@ -316,6 +317,7 @@ fun SettingsScreen(gameId: String?, onBack: (() -> Unit)?, initialRecommendedOnl
                             item(key = "manual-vulkan-driver") {
                                 ManualVulkanDriverPanel(
                                     game = game,
+                                    selectedPreference = state.item("graphics.vulkanDriver")?.value ?: "auto",
                                     onImportedSelected = { model.set("graphics.vulkanDriver", "imported") },
                                     onImportedCleared = { model.set("graphics.vulkanDriver", "auto") },
                                 )
@@ -1342,15 +1344,18 @@ private val EDGE_FADE = 18.dp
 @Composable
 private fun ManualVulkanDriverPanel(
     game: Game,
+    selectedPreference: String,
     onImportedSelected: () -> Unit,
     onImportedCleared: () -> Unit,
 ) {
     val graph = LocalAppGraph.current
     val manager = graph.sdk.vulkanDrivers
     val drivers by manager.drivers.collectAsStateWithLifecycle()
-    var selectedId by remember(game.id, drivers) {
-        mutableStateOf(manager.selectedForGame(game.id)?.id)
+    val selectedId = remember(game.id, drivers, selectedPreference) {
+        if (selectedPreference == "imported") manager.selectedForGame(game.id)?.id else null
     }
+    val session by graph.sdk.sessions.state.collectAsStateWithLifecycle()
+    val canMutateDrivers = session is SessionState.Idle
     val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -1360,7 +1365,6 @@ private fun ManualVulkanDriverPanel(
                     check(manager.selectForGame(game.id, imported.id)) {
                         "Could not save this game's imported driver selection"
                     }
-                    selectedId = imported.id
                     onImportedSelected()
                     graph.messages.show(
                         "Imported ${imported.name} ${imported.version}. GPU compatibility is not verified.",
@@ -1389,6 +1393,7 @@ private fun ManualVulkanDriverPanel(
                 onClick = { picker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
                 size = ButtonSize.Compact,
                 kind = ButtonKind.Primary,
+                enabled = canMutateDrivers,
             )
             if (drivers.isEmpty()) {
                 Text("No custom drivers imported.", style = MaterialTheme.typography.bodySmall, color = Amphora.colors.textMuted)
@@ -1418,11 +1423,10 @@ private fun ManualVulkanDriverPanel(
                             text = if (selectedId == driver.id) "Selected" else "Use",
                             onClick = {
                                 if (manager.selectForGame(game.id, driver.id)) {
-                                    selectedId = driver.id
                                     onImportedSelected()
                                 }
                             },
-                            enabled = selectedId != driver.id,
+                            enabled = canMutateDrivers && selectedId != driver.id,
                             size = ButtonSize.Compact,
                             kind = if (selectedId == driver.id) ButtonKind.Primary else ButtonKind.Secondary,
                         )
@@ -1444,6 +1448,7 @@ private fun ManualVulkanDriverPanel(
                             },
                             size = ButtonSize.Compact,
                             kind = ButtonKind.Danger,
+                            enabled = canMutateDrivers,
                         )
                     }
                 }
