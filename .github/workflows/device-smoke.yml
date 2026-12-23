@@ -55,7 +55,21 @@ jobs:
       - name: Build debug APK
         run: ./gradlew --console=plain assembleDebug
 
+      - name: Detect OCI smoke credentials
+        id: oci
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+          OCI_SSH_KEY: ${{ secrets.OCI_SSH_KEY }}
+        run: |
+          if [ -n "$OCI_HOST" ] && [ -n "$OCI_SSH_KEY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::OCI_HOST / OCI_SSH_KEY are not configured; cloud device smoke will be skipped."
+          fi
+
       - name: Configure OCI SSH key
+        if: steps.oci.outputs.available == 'true'
         env:
           OCI_SSH_KEY: ${{ secrets.OCI_SSH_KEY }}
           OCI_HOST: ${{ secrets.OCI_HOST }}
@@ -79,6 +93,7 @@ jobs:
           chmod 600 ~/.ssh/config
 
       - name: Run cloud device smoke tests
+        if: steps.oci.outputs.available == 'true'
         id: smoke
         env:
           SUITE: ${{ inputs.suite || 'cloud' }}
@@ -103,6 +118,15 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$rc"
+
+      - name: Report skipped cloud device smoke
+        if: steps.oci.outputs.available != 'true'
+        run: |
+          {
+            echo "### Cloud device smoke"
+            echo "Skipped: OCI_HOST / OCI_SSH_KEY repository secrets are not configured."
+            echo "The debug APK build ran, but device behavior was not tested."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload device smoke logs and screenshots
         if: always()
