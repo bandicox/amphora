@@ -35,7 +35,7 @@ internal fun MutableList<SettingSpec>.addDirect3dSettings() {
                     "The selection is stored per game.",
                 rationaleRes = R.string.amphora_set_vulkan_driver_rationale,
                 verify =
-                    "Session log: vulkan-driver-load reports the selected backend and whether its library was loaded.",
+                "Session log: vulkan-driver-load reports the selected backend and whether its library was loaded.",
                 verifyRes = R.string.amphora_set_vulkan_driver_verify,
             ),
             targets = listOf("WINE_ANDROID_VULKAN_HAL"),
