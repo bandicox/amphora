@@ -1,16 +1,16 @@
 {
   "target": "android-arm64-bionic",
-  "id": "2026.12-m3.38",
-  "channelSeq": 38,
+  "id": "2026.12-m3.39",
+  "channelSeq": 39,
   "fixesSeq": 1,
   "shaderCacheUrl": "https://cache.amphora.build",
   "runtime": {
-    "name": "amphora-wine-11.0-dce50f8c3ee4-fex-727948a-gfx-6f992c01",
-    "url": "https://github.com/amphora-build/amphora-engine/releases/download/amphora-wine-11.0-dce50f8c3ee4-fex-727948a-gfx-6f992c01/amphora-wine-11.0-dce50f8c3ee4-fex-727948a-gfx-6f992c01.tar.xz",
-    "sha256": "64af5ccd69e4e480e4ad422099f71026ee84bd47c82b00aaba7deeed957398fe",
-    "size": 88352080,
-    "files": 1802,
-    "bytes": 615272008
+    "name": "amphora-wine-11.0-dce50f8c3ee4-fex-727948a-gfx-0a070db0",
+    "url": "https://github.com/bandicox/amphora-engine/releases/download/amphora-wine-11.0-dce50f8c3ee4-fex-727948a-gfx-0a070db0/amphora-wine-11.0-dce50f8c3ee4-fex-727948a-gfx-0a070db0.tar.xz",
+    "sha256": "25609896a8a9426c9f0303ec7b1c747c703c494d59a84bf2472d5eda8ae8e603",
+    "size": 92240300,
+    "files": 1805,
+    "bytes": 645491628
   },
   "mono": {
     "name": "wine-mono",
