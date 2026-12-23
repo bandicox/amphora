@@ -62,14 +62,7 @@ jobs:
         run: AMPHORA_PLUGIN_API_NO_BUILD=1 tools/check-plugin-api.sh
 
       - name: SDK API surface
-        run: AMPHORA_SDK_API_NO_BUILD=1 tools/check-sdk-api.sh --update
-
-      - name: Upload generated SDK API surface snapshot
-        uses: actions/upload-artifact@v7
-        with:
-          name: sdk-api-surface-snapshot
-          path: tools/sdk-api-surface.sha256
-          retention-days: 2
+        run: AMPHORA_SDK_API_NO_BUILD=1 tools/check-sdk-api.sh
 
       # Android 15+ may run with 16 KB pages; libamphora_core is linked by us, so RELRO too.
       - name: 16 KB page alignment
