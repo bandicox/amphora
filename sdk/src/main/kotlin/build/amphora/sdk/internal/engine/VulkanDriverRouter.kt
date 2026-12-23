@@ -102,12 +102,10 @@ internal object VulkanDriverRouter {
     }
 
     /** True when [halPath] points to the bundled Vulkan compatibility wrapper. */
-    fun isWrapperHal(halPath: String?): Boolean =
-        halPath != null && File(halPath).name == WRAPPER_SO_NAME
+    fun isWrapperHal(halPath: String?): Boolean = halPath != null && File(halPath).name == WRAPPER_SO_NAME
 
     /** True when [halPath] points to the bundled PanVK HAL. */
-    fun isPanvkHal(halPath: String?): Boolean =
-        halPath != null && File(halPath).name == PANVK_SO_NAME
+    fun isPanvkHal(halPath: String?): Boolean = halPath != null && File(halPath).name == PANVK_SO_NAME
 
     /** Driver-specific cache identity used to prevent cache reuse across unlike Vulkan backends. */
     fun cacheDiscriminator(halPath: String?): String? = when {
