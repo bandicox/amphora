@@ -331,10 +331,7 @@ public class VulkanDriverManager internal constructor(context: Context) {
         FileInputStream(file).use {
             if (it.read(header) != header.size) throw IOException("Truncated ELF header")
         }
-        if (!header.copyOfRange(0, 4).contentEquals(ELF_MAGIC) ||
-            header[4].toInt() != 2 || header[5].toInt() != 1 ||
-            (header[18].toInt() and 0xff) != 183 || header[19].toInt() != 0
-        ) {
+        if (!VulkanDriverPackageValidation.isArm64SharedLibrary(header)) {
             throw IOException("${file.name} is not a little-endian ELF64 AArch64 library")
         }
     }
@@ -374,16 +371,7 @@ public class VulkanDriverManager internal constructor(context: Context) {
         return copied
     }
 
-    private fun safeArchivePath(path: String): String {
-        if (path.isBlank() || path.startsWith('/') || path.startsWith('\\') || path.contains('\\') ||
-            path.contains(':') || path.contains('\u0000')
-        ) throw IOException("Unsafe path in driver archive")
-        val parts = path.split('/')
-        if (parts.any { it.isBlank() || it == "." || it == ".." }) {
-            throw IOException("Unsafe path in driver archive")
-        }
-        return parts.joinToString("/")
-    }
+    private fun safeArchivePath(path: String): String = VulkanDriverPackageValidation.archivePath(path)
 
     public companion object {
         private const val ABI_ARM64 = "arm64-v8a"
@@ -397,7 +385,7 @@ public class VulkanDriverManager internal constructor(context: Context) {
         private const val MAX_GPU_LABELS = 16
         private const val COPY_BUFFER = 64 * 1024
         private val SAFE_ID = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}")
-        private val SAFE_GAME_ID = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
+        private val SAFE_GAME_ID = Regex("[a-zA-Z0-9][a-zA-Z0-9._:@+-]{0,159}")
         private val ELF_MAGIC = byteArrayOf(0x7f, 0x45, 0x4c, 0x46)
         private val ZIP_LOCAL_HEADER = byteArrayOf(0x50, 0x4b, 0x03, 0x04)
         private val ZIP_EMPTY_ARCHIVE = byteArrayOf(0x50, 0x4b, 0x05, 0x06)
