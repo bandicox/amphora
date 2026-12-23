@@ -228,6 +228,9 @@ public class VulkanDriverManager internal constructor(context: Context) {
         )
         if (!entry.endsWith(".so")) throw IOException("The entry must be a Vulkan .so library")
         val hal = File(packageDir, entry)
+        if (!hal.name.matches(Regex("libvulkan_[A-Za-z0-9_.+-]+\\.so"))) {
+            throw IOException("driver.json entry must name a libvulkan_*.so HAL")
+        }
         if (!hal.isFile) throw IOException("Vulkan HAL entry does not exist: $entry")
         val libraries = packageDir.walkTopDown().filter { it.isFile && it.extension == "so" }.toList()
         if (libraries.isEmpty() || libraries.size > MAX_SO_COUNT) throw IOException("Invalid shared-library count")
