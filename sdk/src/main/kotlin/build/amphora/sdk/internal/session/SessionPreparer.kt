@@ -59,6 +59,7 @@ internal class SessionPreparer(
                 ?: throw IOException(context.sdkString(R.string.amphora_err_runtime_removed, "Runtime was removed"))
         SessionPerformance.setLoadingHint(context, loading = true)
         val plan = planner.plan(target, installed, extras = extras)
+        val selectedRuntime = plan.runtime ?: installed
         val spec = plan.spec
         val game = (target as? LaunchTarget.Play)?.game
         val prefixGame = game ?: (target as? LaunchTarget.Tool)?.game
@@ -67,9 +68,10 @@ internal class SessionPreparer(
         val prefixStartNs = System.nanoTime()
         prefixes.prepare(
             id = prefixId,
-            runtime = installed,
+            runtime = selectedRuntime,
             drives = plan.drives,
             windowsVersion = plan.config.windowsVersion,
+            useWineMono = selectedRuntime.dir == installed.dir,
         ) {
             onStep(
                 when (it) {
@@ -86,7 +88,7 @@ internal class SessionPreparer(
                 paths.tmp.mkdirs()
                 paths.sessions.mkdirs()
                 planner.prepareCacheDir(plan, prefixId)
-                val shaderPrep = game?.let { shaders.beforeLaunch(plan, installed, it) { onStep(LaunchStep.Shaders) } }
+                val shaderPrep = game?.let { shaders.beforeLaunch(plan, selectedRuntime, it) { onStep(LaunchStep.Shaders) } }
                 ensureActive()
                 val prepMs = ((System.nanoTime() - prepStartNs) / 1_000_000L).coerceAtLeast(0L)
                 val prepTimings =
