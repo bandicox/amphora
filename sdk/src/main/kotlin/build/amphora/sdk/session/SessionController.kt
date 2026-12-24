@@ -470,8 +470,9 @@ public class SessionController internal constructor(
     private suspend fun predictedSteps(target: LaunchTarget): List<LaunchStep> {
         val installed = runtime.current ?: return emptyList()
         val prefixGame = (target as? LaunchTarget.Play)?.game ?: (target as? LaunchTarget.Tool)?.game
+        val selectedRuntime = planner.selectedRuntimeFor(target, installed)
         return try {
-            prefixes.pendingSteps(prefixGame?.prefixId ?: Game.DEFAULT_PREFIX, installed).map {
+            prefixes.pendingSteps(prefixGame?.prefixId ?: Game.DEFAULT_PREFIX, selectedRuntime).map {
                 when (it) {
                     PrepareStep.Template -> LaunchStep.Template
                     PrepareStep.Prefix -> LaunchStep.Prefix
