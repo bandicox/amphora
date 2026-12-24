@@ -229,8 +229,8 @@ internal class SessionPlanner(
             registryEntries = installScriptRegistry + fixRegistryEntries + extras.registryEntries,
             iniPatches = fixIniPatches,
             appliedFixNotes = appliedFixNotes,
-            fexVersion = runtime.manifest.fex?.let { "${it.version}:${it.commit}" },,
-            runtime = selectedRuntime
+            fexVersion = selectedRuntime.manifest.fex?.let { "${it.version}:${it.commit}" },
+            runtime = selectedRuntime,
         )
     }
 
