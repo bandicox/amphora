@@ -77,6 +77,9 @@ internal class SessionPlanner(
         return game?.id?.let { compatibilityTools?.selectedForGame(it) } ?: fallback
     }
 
+    internal fun selectedRuntimeForGame(gameId: String, fallback: InstalledRuntime?): InstalledRuntime? =
+        fallback?.let { compatibilityTools?.selectedForGame(gameId) ?: it }
+
     suspend fun plan(
         target: LaunchTarget,
         runtime: InstalledRuntime,
@@ -84,6 +87,7 @@ internal class SessionPlanner(
         extras: LaunchExtras = LaunchExtras.Empty,
     ): Plan {
         val playGame = (target as? LaunchTarget.Play)?.game
+        val scopeGame = playGame ?: (target as? LaunchTarget.Tool)?.game
         val selectedRuntime = selectedRuntimeFor(target, runtime)
         val (rawResolved, scopeMatchingRules) = settings.resolveWithFixes(scopeGame)
         val (resolved, gameModeNote) = applyAndroidGameModeDefaults(rawResolved, gameMode())
