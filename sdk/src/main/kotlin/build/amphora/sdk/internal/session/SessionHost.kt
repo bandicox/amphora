@@ -494,6 +494,8 @@ internal object SessionHost : WindowTree.Events {
                 timeline = timeline,
                 readVramMiB = WineDriver::vramStatsMiB,
                 readRenderInfo = WineDriver::renderInfo,
+                expectedPanvkPath =
+                spec.env["WINE_ANDROID_VULKAN_HAL"]?.takeIf { VulkanDriverRouter.isPanvkHal(it) },
             )
         diagnostics = diag
         diagnosticsJob?.cancel()
@@ -520,6 +522,8 @@ internal object SessionHost : WindowTree.Events {
         val graphicsStack =
             if (VulkanDriverRouter.isWrapperHal(spec.env["WINE_ANDROID_VULKAN_HAL"])) {
                 "Vulkan Wrapper · SurfaceControl"
+            } else if (VulkanDriverRouter.isPanvkHal(spec.env["WINE_ANDROID_VULKAN_HAL"])) {
+                "PanVK selected · SurfaceControl"
             } else if (tuDebug.contains("noubwc", ignoreCase = true)) {
                 "Turnip · SurfaceControl"
             } else {

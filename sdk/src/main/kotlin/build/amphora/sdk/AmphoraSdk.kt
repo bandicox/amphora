@@ -12,6 +12,7 @@ import build.amphora.sdk.engine.Recipe
 import build.amphora.sdk.engine.RedistManager
 import build.amphora.sdk.engine.RuntimeManager
 import build.amphora.sdk.engine.RuntimeSource
+import build.amphora.sdk.engine.VulkanDriverManager
 import build.amphora.sdk.internal.AmphoraLog
 import build.amphora.sdk.internal.AmphoraPaths
 import build.amphora.sdk.internal.engine.Downloader
@@ -135,6 +136,7 @@ public class AmphoraSdk private constructor(context: Context) {
         GameLibrary(paths, io, scope, sessionBusy = { sessions.isBusy() }, context = app) { game, remaining ->
             sessions.cancelShaderUploads(game.id)
             settings.forget(game.id)
+            vulkanDrivers.selectForGame(game.id, null)
             val shared = game.prefixId == Game.DEFAULT_PREFIX || remaining.any { it.prefixId == game.prefixId }
             if (!shared) prefixes.delete(game.prefixId)
             withContext(io) {
@@ -145,6 +147,9 @@ public class AmphoraSdk private constructor(context: Context) {
 
     /** One log per session: Wine's output plus `amphora:` lines from the SDK. */
     public val logs: LogStore = LogStore(app, paths, io)
+
+    /** Imported Vulkan HAL catalog and per-game selections, private to this app. */
+    public val vulkanDrivers: VulkanDriverManager = VulkanDriverManager(app)
 
     private val probedGpu: Pair<String?, Int?> by lazy { DeviceProbe.probeGpu() }
 
@@ -163,7 +168,9 @@ public class AmphoraSdk private constructor(context: Context) {
                 context = app,
                 gpu = { probedGpu },
                 recipeProvider = { activeRecipe.value },
-            ) { screenSize(app) },
+                screen = { screenSize(app) },
+                vulkanDrivers = vulkanDrivers,
+            ),
             prefixes = prefixes,
             library = library,
             logs = logs,

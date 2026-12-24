@@ -35,6 +35,22 @@ internal class SessionFinalizer(
         sessionLog.line("presents total=${record.presents}")
         // Allow normal wineserver registry flush to finish, then sweep any hung children or zombie ghosts.
         sweepProcesses(finalizeDrainMs, sessionLog::line)
+        val selectedPanvk =
+            spec.env["WINE_ANDROID_VULKAN_HAL"]?.takeIf { VulkanDriverRouter.isPanvkHal(it) }
+        if (selectedPanvk != null) {
+            val loadObserved =
+                runCatching {
+                    logFile.useLines { lines ->
+                        lines.any { it.contains("vulkan-driver-load: backend=panvk status=loaded") }
+                    }
+                }.getOrDefault(false)
+            if (!loadObserved) {
+                sessionLog.line(
+                    "vulkan-driver-load: backend=panvk status=not-observed " +
+                        "(no live-process map confirmed the selected HAL before session end)",
+                )
+            }
+        }
         val problem = detectProblem(record.pid, logFile, sessionLog::line)
         val ended =
             EndedSession(
@@ -60,6 +76,7 @@ internal class SessionFinalizer(
                 gameId = spec.gameId,
                 logFile = logFile,
                 isWrapper = VulkanDriverRouter.isWrapperHal(spec.env["WINE_ANDROID_VULKAN_HAL"]),
+                isPanvk = VulkanDriverRouter.isPanvkHal(spec.env["WINE_ANDROID_VULKAN_HAL"]),
                 log = sessionLog::line,
             )
         }

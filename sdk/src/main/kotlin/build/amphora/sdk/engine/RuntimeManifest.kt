@@ -123,7 +123,8 @@ public data class MediaInfo(
 
 /**
  * Valve Fossilize pipeline recorder ([layer], chained inside `wineandroid.drv`)
- * and offline pre-warmer ([replayer], run via `/system/bin/linker64` against Turnip).
+ * and offline pre-warmer ([replayer], run via `/system/bin/linker64` against the
+ * selected runtime Vulkan HAL).
  */
 @Serializable
 public data class FossilizeInfo(

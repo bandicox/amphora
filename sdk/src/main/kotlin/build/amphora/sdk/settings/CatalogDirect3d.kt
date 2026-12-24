@@ -9,6 +9,43 @@ internal fun MutableList<SettingSpec>.addDirect3dSettings() {
     val g = SettingGroup.Direct3D
     add(
         SettingSpec(
+            id = "graphics.vulkanDriver",
+            group = g,
+            level = SettingLevel.Advanced,
+            type =
+            SettingType.Choice(
+                listOf(
+                    ChoiceOption("auto", "Auto", R.string.amphora_opt_auto),
+                    ChoiceOption("panvk", "FristOneRR PanVK"),
+                    ChoiceOption("turnip", "Mesa Turnip"),
+                    ChoiceOption("wrapper", "Vulkan Wrapper"),
+                    ChoiceOption("imported", "Imported driver"),
+                ),
+            ),
+            default = "auto",
+            scope = SettingScope.Game,
+            doc =
+            SettingDoc(
+                title = "Vulkan Driver",
+                titleRes = R.string.amphora_set_vulkan_driver_title,
+                summary = "Choose the Vulkan HAL used by this game.",
+                summaryRes = R.string.amphora_set_vulkan_driver_summary,
+                rationale =
+                "Auto selects a backend for the detected GPU. Manual choices are for compatibility testing; " +
+                    "an incompatible driver can cause rendering artifacts, a black screen, or a failed launch. " +
+                    "The selection is stored per game.",
+                rationaleRes = R.string.amphora_set_vulkan_driver_rationale,
+                verify =
+                "Session log: vulkan-driver-load reports the selected backend and whether its library was loaded.",
+                verifyRes = R.string.amphora_set_vulkan_driver_verify,
+            ),
+            targets = listOf("WINE_ANDROID_VULKAN_HAL"),
+            requires = Component.Mesa,
+            // SessionPlanner consumes this setting when choosing the runtime HAL; it is not a Wine env override.
+        ),
+    )
+    add(
+        SettingSpec(
             id = "d3d.d3d11",
             group = g,
             level = SettingLevel.Basic,

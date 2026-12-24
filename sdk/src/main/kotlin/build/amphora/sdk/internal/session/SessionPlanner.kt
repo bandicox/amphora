@@ -8,6 +8,7 @@ import build.amphora.sdk.engine.Component
 import build.amphora.sdk.engine.FixIniPatch
 import build.amphora.sdk.engine.InstalledRuntime
 import build.amphora.sdk.engine.Recipe
+import build.amphora.sdk.engine.VulkanDriverManager
 import build.amphora.sdk.internal.AmphoraPaths
 import build.amphora.sdk.internal.container.DriveMount
 import build.amphora.sdk.internal.container.InstallScriptParser
@@ -62,6 +63,7 @@ internal class SessionPlanner(
     private val gpu: () -> Pair<String?, Int?> = { "Adreno (TM) 830" to 830 },
     private val gameMode: () -> Int = { SessionPerformance.gameMode(context) },
     private val recipeProvider: (() -> Recipe)? = null,
+    private val vulkanDrivers: VulkanDriverManager? = null,
     private val screen: () -> ScreenSize,
 ) {
     private val initialRecipe: Recipe = recipe
@@ -87,7 +89,18 @@ internal class SessionPlanner(
                 ?.coerceIn(24, hostHz)
                 ?: hostHz
         val (gpuName, adreno) = gpu()
-        val selectedDriver = VulkanDriverRouter.select(runtime, gpuName, adreno)
+        val driverPreference =
+            resolved.items.firstOrNull { it.spec.id == VulkanDriverRouter.DRIVER_SETTING_ID }?.value
+                ?: VulkanDriverRouter.DRIVER_AUTO
+        val importedDriver = scopeGame?.id?.let { vulkanDrivers?.selectedForGame(it) }
+        val selectedDriver =
+            VulkanDriverRouter.select(
+                runtime,
+                gpuName,
+                adreno,
+                driverPreference,
+                importedDriver,
+            )
         val config =
             EffectiveConfig.build(
                 resolved,
@@ -106,6 +119,7 @@ internal class SessionPlanner(
             )
 
         val warnings = ArrayList<String>()
+        selectedDriver?.warning?.let(warnings::add)
         val appliedFixNotes = ArrayList<String>()
         if (gameModeNote != null) appliedFixNotes += gameModeNote
         val installScript =
@@ -246,9 +260,15 @@ internal class SessionPlanner(
             legacyMesaDir.deleteRecursively()
         }
         plan.spec.env["WRAPPER_CACHE_DIR"]?.let { File(it).mkdirs() }
+        plan.spec.env["AMPHORA_VULKAN_CUSTOM_CACHE_DIR"]?.let { File(it).mkdirs() }
+        plan.spec.env["AMPHORA_VULKAN_CUSTOM_D3D_CACHE_DIR"]?.let { File(it).mkdirs() }
         if (VulkanDriverRouter.isWrapperHal(plan.spec.env["WINE_ANDROID_VULKAN_HAL"])) {
             File(plan.cacheDir, VulkanDriverRouter.WRAPPER_MESA_SUBDIR).mkdirs()
             File(plan.cacheDir, VulkanDriverRouter.WRAPPER_D3D_SUBDIR).mkdirs()
+        }
+        if (VulkanDriverRouter.isPanvkHal(plan.spec.env["WINE_ANDROID_VULKAN_HAL"])) {
+            File(plan.cacheDir, VulkanDriverRouter.PANVK_MESA_SUBDIR).mkdirs()
+            File(plan.cacheDir, VulkanDriverRouter.PANVK_D3D_SUBDIR).mkdirs()
         }
         if (plan.spec.gameId != null) {
             FossilizeReplayer.ensureDirs(plan.cacheDir)

@@ -54,6 +54,7 @@ internal class FakeShaderBackend(
         cacheDir: File,
         logFilePath: String,
         isWrapper: Boolean,
+        isPanvk: Boolean,
     ): ShaderCacheSync.PendingUpload {
         events += "inspect:${game.id}"
         return inspect()

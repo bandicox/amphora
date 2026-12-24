@@ -18,6 +18,33 @@ class SessionDiagnosticsTest {
     val temp = TemporaryFolder()
 
     @Test
+    fun `findMappedLibrary confirms the selected Vulkan HAL is mapped by a live process`() {
+        val proc = temp.newFolder("proc-maps")
+        val runtime = temp.newFolder("runtime")
+        val panvk = File(runtime, "lib/libvulkan_panfrost.so").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(1))
+        }
+        File(proc, "200").apply { mkdirs() }
+        File(proc, "200/maps").writeText(
+            "7f000000-7f001000 r-xp 00000000 00:00 0 ${panvk.absolutePath}\n",
+        )
+        File(proc, "201").apply { mkdirs() }
+        File(proc, "201/maps").writeText(
+            "7f000000-7f001000 r-xp 00000000 00:00 0 /system/lib64/libvulkan.so\n",
+        )
+
+        assertEquals(200, SessionDiagnostics.findMappedLibrary(proc, listOf(201, 200), panvk.path))
+        assertNull(
+            SessionDiagnostics.findMappedLibrary(
+                proc,
+                listOf(201),
+                panvk.path,
+            ),
+        )
+    }
+
+    @Test
     fun `readCpuCaps reads policy clusters and identifies OEM cap only when cool`() {
         val sysCpu = temp.newFolder("sys-cpu")
         writePolicy(sysCpu, "policy0", scalingKhz = 1_785_600L, infoKhz = 3_532_800L)
@@ -272,13 +299,17 @@ class SessionDiagnosticsTest {
             parentFile?.mkdirs()
             writeBytes(ByteArray(1024 * 1024))
         }
+        File(cache, "panvk-mesa/index").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(512 * 1024))
+        }
         val summary = SessionDiagnostics.measureCacheSummary(cache, File("/storage/emulated/0/Games/DSP"))
         assertEquals(2L * 1024 * 1024, summary.fexBytes)
         assertEquals(1, summary.fexFiles)
-        assertEquals(1024L * 1024, summary.mesaBytes)
+        assertEquals(1536L * 1024, summary.mesaBytes)
         assertEquals("shared-fuse", summary.storageType)
         assertEquals(
-            "cache-summary: fex=2.0MiB(1) mesa=1.0MiB(1) foz=0.0MiB(0) storage=shared-fuse",
+            "cache-summary: fex=2.0MiB(1) mesa=1.5MiB(2) foz=0.0MiB(0) storage=shared-fuse",
             summary.toLogLine(),
         )
         assertEquals("internal", SessionDiagnostics.classifyStorage(File("/data/user/0/build.amphora/files/games")))

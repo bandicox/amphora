@@ -123,8 +123,8 @@ internal object FossilizeReplayer {
         }
 
         ensureDirs(cacheDir)
-        val isWrapper = VulkanDriverRouter.isWrapperHal(halFile.path)
-        val stampKey = if (isWrapper) "${runtime.manifest.name}:wrapper" else runtime.manifest.name
+        val driverSuffix = VulkanDriverRouter.cacheDiscriminator(halFile.path)
+        val stampKey = driverSuffix?.let { "${runtime.manifest.name}:$it" } ?: runtime.manifest.name
         val poolFiles = validFozFiles(poolDir(cacheDir))
         val pending = selectPendingFoz(cacheDir, stampKey)
         if (pending.isEmpty()) {

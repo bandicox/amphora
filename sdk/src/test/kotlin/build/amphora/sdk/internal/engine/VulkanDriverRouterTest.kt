@@ -4,6 +4,7 @@ import build.amphora.sdk.container.PrefixStore
 import build.amphora.sdk.engine.Component
 import build.amphora.sdk.engine.D3dInfo
 import build.amphora.sdk.engine.FossilizeInfo
+import build.amphora.sdk.engine.ImportedVulkanDriver
 import build.amphora.sdk.engine.InstalledRuntime
 import build.amphora.sdk.engine.MesaInfo
 import build.amphora.sdk.engine.Recipe
@@ -54,6 +55,10 @@ class VulkanDriverRouterTest {
             parentFile!!.mkdirs()
             writeBytes(ByteArray(128))
         }
+        File(runtimeDir, "lib/libvulkan_panfrost.so").apply {
+            parentFile!!.mkdirs()
+            writeBytes(ByteArray(128))
+        }
         File(runtimeDir, "lib/libVkLayer_fossilize.so").apply {
             parentFile!!.mkdirs()
             writeBytes(ByteArray(128))
@@ -86,8 +91,98 @@ class VulkanDriverRouterTest {
         bytes = 1000L,
     )
 
-    private fun runtime(withWrapper: Boolean = true): InstalledRuntime =
-        InstalledRuntime(manifest(withWrapper), runtimeDir)
+    private fun runtime(
+        withWrapper: Boolean = true,
+        withPanvk: Boolean = true,
+        panvkPath: String = "lib/libvulkan_panfrost.so",
+    ): InstalledRuntime {
+        val panvkField = if (withPanvk) "\"$panvkPath\"" else "null"
+        File(runtimeDir, RuntimeManifest.FILE_NAME).writeText(
+            """{"mesa":{"vulkanPanvk":$panvkField}}""",
+        )
+        return InstalledRuntime(manifest(withWrapper), runtimeDir)
+    }
+
+    @Test
+    fun `manual imported driver selection routes its HAL and isolates cache paths`() {
+        val rt = runtime()
+        val packageDir = temp.newFolder("custom-driver")
+        val libraryDir = File(packageDir, "lib").apply { mkdirs() }
+        val importedHal = File(libraryDir, "libvulkan_custom.so").apply { writeBytes(ByteArray(128)) }
+        val imported = ImportedVulkanDriver(
+            id = "driver-0123456789abcdef",
+            name = "Custom test HAL",
+            version = "1.0",
+            abi = "arm64-v8a",
+            entry = "lib/libvulkan_custom.so",
+            sha256 = "test",
+            directory = packageDir,
+            libraryDirectories = listOf(libraryDir),
+        )
+        val selected = VulkanDriverRouter.select(
+            rt,
+            "Mali-G57 MC2",
+            null,
+            VulkanDriverRouter.DRIVER_IMPORTED,
+            imported,
+        )
+        assertNotNull(selected)
+        assertEquals(VulkanBackend.CUSTOM, selected!!.backend)
+        assertEquals(importedHal.canonicalFile, selected.halFile.canonicalFile)
+        assertTrue(selected.warning.orEmpty().contains("compatibility is unverified"))
+
+        val env = engineEnv(paths, rt, paths.prefix("default"), cacheDir, selectedDriver = selected)
+        assertEquals(importedHal.path, env["WINE_ANDROID_VULKAN_HAL"])
+        assertTrue(env["LD_LIBRARY_PATH"].orEmpty().contains(libraryDir.path))
+        assertEquals(File(cacheDir, "vulkan-${imported.id}").path, env["AMPHORA_VULKAN_CUSTOM_CACHE_DIR"])
+        assertEquals(
+            File(cacheDir, "vulkan-${imported.id}/d3d").path,
+            env["AMPHORA_VULKAN_CUSTOM_D3D_CACHE_DIR"],
+        )
+        assertEquals(
+            dosPath(File(cacheDir, "vulkan-${imported.id}/d3d")),
+            env["DXVK_SHADER_CACHE_PATH"],
+        )
+    }
+
+    @Test
+    fun `manual preference selects the requested bundled Vulkan HAL`() {
+        val rt = runtime()
+        assertEquals(
+            VulkanBackend.PANVK,
+            VulkanDriverRouter.select(rt, "Mali-G57 MC2", null, VulkanDriverRouter.DRIVER_PANVK)!!.backend,
+        )
+        assertEquals(
+            VulkanBackend.TURNIP,
+            VulkanDriverRouter.select(rt, "Mali-G57 MC2", null, VulkanDriverRouter.DRIVER_TURNIP)!!.backend,
+        )
+        assertEquals(
+            VulkanBackend.WRAPPER,
+            VulkanDriverRouter.select(rt, "Mali-G57 MC2", null, VulkanDriverRouter.DRIVER_WRAPPER)!!.backend,
+        )
+    }
+
+    @Test
+    fun `missing manually requested driver falls back to Auto with a warning`() {
+        val rt = runtime(withPanvk = false)
+        val selected = VulkanDriverRouter.select(rt, "Mali-G57 MC2", null, VulkanDriverRouter.DRIVER_PANVK)
+        assertNotNull(selected)
+        assertEquals(VulkanBackend.WRAPPER, selected!!.backend)
+        assertTrue(selected.warning.orEmpty().contains("PanVK"))
+    }
+
+    @Test
+    fun `manual PanVK on an unlisted GPU is selected but warns about compatibility`() {
+        val selected = VulkanDriverRouter.select(
+            runtime(),
+            "Mali-G720",
+            null,
+            VulkanDriverRouter.DRIVER_PANVK,
+        )
+        assertNotNull(selected)
+        assertEquals(VulkanBackend.PANVK, selected!!.backend)
+        assertTrue(selected.warning.orEmpty().contains("tested allowlist"))
+    }
 
     @Test
     fun `routes Adreno 7xx and 8xx to Turnip`() {
@@ -125,6 +220,37 @@ class VulkanDriverRouterTest {
     }
 
     @Test
+    fun `routes Mali G57 to PanVK when the runtime contains the HAL`() {
+        val rt = runtime()
+        val selected = VulkanDriverRouter.select(rt, "Mali-G57 MC2", null)
+        assertNotNull(selected)
+        assertEquals(VulkanBackend.PANVK, selected!!.backend)
+        assertEquals(File(runtimeDir, "lib/libvulkan_panfrost.so"), selected.halFile)
+        assertTrue(VulkanDriverRouter.isPanvkHal(selected.halFile.path))
+        assertFalse(VulkanDriverRouter.isWrapperHal(selected.halFile.path))
+    }
+
+    @Test
+    fun `falls back to wrapper when PanVK is not bundled or the GPU is not allowlisted`() {
+        val rt = runtime(withPanvk = false)
+        val selected = VulkanDriverRouter.select(rt, "Mali-G57 MC2", null)
+        assertNotNull(selected)
+        assertEquals(VulkanBackend.WRAPPER, selected!!.backend)
+        assertEquals(File(runtimeDir, "lib/libvulkan_wrapper.so"), selected.halFile)
+        assertEquals(VulkanBackend.WRAPPER, VulkanDriverRouter.select(runtime(), "Mali-G68", null)!!.backend)
+    }
+
+    @Test
+    fun `rejects PanVK paths that escape the runtime root`() {
+        File(runtimeDir.parentFile, "outside/lib").apply { mkdirs() }
+        File(runtimeDir.parentFile, "outside/lib/libvulkan_panfrost.so").writeBytes(ByteArray(128))
+        val rt = runtime(panvkPath = "../outside/lib/libvulkan_panfrost.so")
+        val selected = VulkanDriverRouter.select(rt, "Mali-G57 MC2", null)
+        assertNotNull(selected)
+        assertEquals(VulkanBackend.WRAPPER, selected!!.backend)
+    }
+
+    @Test
     fun `falls back gracefully to Turnip when wrapper binary is absent`() {
         File(runtimeDir, "lib/libvulkan_wrapper.so").delete()
         val rt = runtime(withWrapper = false)
@@ -135,8 +261,11 @@ class VulkanDriverRouterTest {
     }
 
     @Test
-    fun `PanVK allowlist is empty until upstream Mali stability issues are resolved`() {
-        assertTrue(VulkanDriverRouter.PANVK_ALLOWLIST.isEmpty())
+    fun `PanVK allowlist stays limited to Mali G57`() {
+        assertEquals(setOf("Mali-G57"), VulkanDriverRouter.PANVK_ALLOWLIST)
+        assertTrue(VulkanDriverRouter.isPanvkSupportedGpu("Mali-G57 MC2"))
+        assertFalse(VulkanDriverRouter.isPanvkSupportedGpu("Mali-G720"))
+        assertFalse(VulkanDriverRouter.isPanvkSupportedGpu(null))
     }
 
     @Test
@@ -170,6 +299,20 @@ class VulkanDriverRouterTest {
         assertEquals(File(cacheDir, "wrapper-mesa").path, wrapperEnv["MESA_SHADER_CACHE_DIR"])
         assertEquals(dosPath(File(cacheDir, "wrapper-d3d")), wrapperEnv["DXVK_SHADER_CACHE_PATH"])
         assertEquals(dosPath(File(cacheDir, "wrapper-d3d")), wrapperEnv["VKD3D_SHADER_CACHE_PATH"])
+
+        val panvkEnv =
+            engineEnv(
+                paths,
+                rt,
+                prefixDir,
+                cacheDir,
+                selectedDriver = VulkanDriverRouter.select(rt, "Mali-G57 MC2", null),
+            )
+        assertEquals(File(runtimeDir, "lib/libvulkan_panfrost.so").path, panvkEnv["WINE_ANDROID_VULKAN_HAL"])
+        assertNull(panvkEnv["WRAPPER_CACHE_DIR"])
+        assertEquals(File(cacheDir, "panvk-mesa").path, panvkEnv["MESA_SHADER_CACHE_DIR"])
+        assertEquals(dosPath(File(cacheDir, "panvk-d3d")), panvkEnv["DXVK_SHADER_CACHE_PATH"])
+        assertEquals(dosPath(File(cacheDir, "panvk-d3d")), panvkEnv["VKD3D_SHADER_CACHE_PATH"])
     }
 
     @Test
@@ -177,7 +320,7 @@ class VulkanDriverRouterTest {
         val recipe =
             Recipe(
                 id = "test",
-                components = setOf(Component.Wine, Component.Fex),
+                components = setOf(Component.Wine, Component.Fex, Component.Mesa),
                 runtime =
                 RuntimeArtifact(
                     name = "amphora-rt-test",
@@ -221,6 +364,29 @@ class VulkanDriverRouterTest {
         assertTrue(File(plan.cacheDir, "wrapper").isDirectory)
         assertTrue(File(plan.cacheDir, "wrapper-mesa").isDirectory)
         assertTrue(File(plan.cacheDir, "wrapper-d3d").isDirectory)
+
+        assertNull(settings.setGame(game, VulkanDriverRouter.DRIVER_SETTING_ID, VulkanDriverRouter.DRIVER_PANVK))
+        val manuallySelectedPlan = planner.plan(LaunchTarget.Play(game), runtime(), now = 1_500L)
+        assertEquals(
+            File(runtimeDir, "lib/libvulkan_panfrost.so").path,
+            manuallySelectedPlan.spec.env["WINE_ANDROID_VULKAN_HAL"],
+        )
+
+        val panvkPlanner =
+            SessionPlanner(
+                paths = paths,
+                recipe = recipe,
+                prefixes = prefixes,
+                settings = settings,
+                drives = { emptyList() },
+                gpu = { "Mali-G57 MC2" to null },
+            ) { ScreenSize(1920, 1080) }
+        val panvkPlan = panvkPlanner.plan(LaunchTarget.Play(game), runtime(), now = 2_000L)
+        assertEquals(File(runtimeDir, "lib/libvulkan_panfrost.so").path, panvkPlan.spec.env["WINE_ANDROID_VULKAN_HAL"])
+        assertNull(panvkPlan.spec.env["WRAPPER_CACHE_DIR"])
+        panvkPlanner.prepareCacheDir(panvkPlan, Game.DEFAULT_PREFIX)
+        assertTrue(File(panvkPlan.cacheDir, "panvk-mesa").isDirectory)
+        assertTrue(File(panvkPlan.cacheDir, "panvk-d3d").isDirectory)
     }
 
     @Test
@@ -248,6 +414,18 @@ class VulkanDriverRouterTest {
         assertEquals(wrapperHal, capturedEnv["WINE_ANDROID_VULKAN_HAL"])
         assertEquals(wrapperDir, capturedEnv["WRAPPER_CACHE_DIR"])
         assertEquals("amphora-rt-test:wrapper", File(FossilizeReplayer.rootDir(cacheDir), "driver.stamp").readText())
+
+        val panvkCache = File(cacheDir, "panvk-fossilize").apply { mkdirs() }
+        FossilizeReplayer.ensureDirs(panvkCache)
+        File(FossilizeReplayer.poolDir(panvkCache), "cloud.foz").writeBytes(ByteArray(512))
+        val panvkHal = File(runtimeDir, "lib/libvulkan_panfrost.so").path
+        val panvkEnv = mapOf("WINE_ANDROID_VULKAN_HAL" to panvkHal)
+        val panvkOutcome =
+            FossilizeReplayer.prepareIfNeeded(runtime(), panvkCache, panvkEnv) { _, _ ->
+                FossilizeReplayer.ReplayOutcome(ran = true, exitCode = 0, completed = 10, total = 10)
+            }
+        assertTrue(panvkOutcome.ran)
+        assertEquals("amphora-rt-test:panvk", File(FossilizeReplayer.rootDir(panvkCache), "driver.stamp").readText())
     }
 
     @Test
@@ -256,6 +434,7 @@ class VulkanDriverRouterTest {
         assertEquals("dxvk3-vkd3d3", ShaderCacheSync.shaderBucket(m))
         assertEquals("dxvk3-vkd3d3", ShaderCacheSync.shaderBucket(m, isWrapper = false))
         assertEquals("dxvk3-vkd3d3-wrapper", ShaderCacheSync.shaderBucket(m, isWrapper = true))
+        assertEquals("dxvk3-vkd3d3-panvk", ShaderCacheSync.shaderBucket(m, isWrapper = false, isPanvk = true))
 
         FossilizeReplayer.ensureDirs(cacheDir)
         val foz = ByteArray(256).apply {
@@ -303,7 +482,17 @@ class VulkanDriverRouterTest {
                 cacheDir,
                 isWrapper = true,
             )
+        val pendingPanvk =
+            ShaderCacheSync.inspectPendingUpload(
+                "https://cache.invalid",
+                "sync",
+                runtime(),
+                game,
+                cacheDir,
+                isPanvk = true,
+            )
         assertEquals("dxvk3-vkd3d3", pendingTurnip.request?.bucket)
         assertEquals("dxvk3-vkd3d3-wrapper", pendingWrapper.request?.bucket)
+        assertEquals("dxvk3-vkd3d3-panvk", pendingPanvk.request?.bucket)
     }
 }

@@ -1,6 +1,6 @@
 //! Single declarative cross-platform `SettingsCatalog` (doc 13, D6, D20).
 //!
-//! All 54 settings live here with exact defaults, options, scopes, platform
+//! All 55 settings live here with exact defaults, options, scopes, platform
 //! support (`AndroidArm64Bionic` / `MacosArm64Darwin`), component requirements,
 //! `visibleWhen` rules, canonical localization keys, and English fallbacks.
 
@@ -34,6 +34,7 @@ pub const GAMEPAD_MODE: &str = "input.gamepadMode";
 pub const SHADER_CLOUD: &str = "cache.shaderCloud";
 pub const WINE_LOG: &str = "debug.wineLog";
 pub const WINE_LOG_CUSTOM: &str = "debug.wineLog.custom";
+const VULKAN_DRIVER: &str = "graphics.vulkanDriver";
 
 fn both_platforms() -> Vec<RuntimeTarget> {
     vec![RuntimeTarget::AndroidArm64Bionic, RuntimeTarget::MacosArm64Darwin]
@@ -105,7 +106,7 @@ struct CatalogCache {
 fn catalog_cache() -> &'static CatalogCache {
     static CACHE: OnceLock<CatalogCache> = OnceLock::new();
     CACHE.get_or_init(|| {
-        let mut specs = Vec::with_capacity(54);
+        let mut specs = Vec::with_capacity(55);
         add_display(&mut specs);
         add_direct3d(&mut specs);
         add_opengl(&mut specs);
@@ -352,6 +353,44 @@ Let host scaling handle full-screen magnification.",
 
 fn add_direct3d(out: &mut Vec<SettingSpec>) {
     let g = SettingGroup::Direct3d;
+    out.push(SettingSpec {
+        id: VULKAN_DRIVER.to_owned(),
+        group: g,
+        level: SettingLevel::Advanced,
+        kind: SettingValueKind::Choice {
+            options: vec![
+                opt("auto", "Auto", Some("amphora_opt_auto")),
+                opt("panvk", "FristOneRR PanVK", None),
+                opt("turnip", "Mesa Turnip", None),
+                opt("wrapper", "Vulkan Wrapper", None),
+                opt("imported", "Imported driver", None),
+            ],
+        },
+        default_value: "auto".to_owned(),
+        scope: SettingScope::Game,
+        platforms: android_only(),
+        doc: doc(
+            "Vulkan Driver",
+            Some("amphora_set_vulkan_driver_title"),
+            "Choose the Vulkan HAL used by this game.",
+            "amphora_set_vulkan_driver_summary",
+            "Auto selects a backend for the detected GPU. Manual choices are for compatibility testing; \
+an incompatible driver can cause rendering artifacts, a black screen, or a failed launch. \
+The selection is stored per game.",
+            "amphora_set_vulkan_driver_rationale",
+            Some((
+                "Session log: vulkan-driver-load reports the selected backend and whether its library was loaded.",
+                "amphora_set_vulkan_driver_verify",
+            )),
+        ),
+        targets: vec!["WINE_ANDROID_VULKAN_HAL".to_owned()],
+        target_keys: vec![None],
+        requires: Some(Component::Mesa),
+        planned: None,
+        planned_key: None,
+        visible_when_id: None,
+        visible_when_value: None,
+    });
     out.push(SettingSpec {
         id: "d3d.d3d11".to_owned(),
         group: g,
@@ -1794,7 +1833,7 @@ mod tests {
     #[test]
     fn catalog_invariants_hold() {
         let all = default_settings_catalog();
-        assert_eq!(all.len(), 54);
+        assert_eq!(all.len(), 55);
         let ids: HashSet<&str> = all.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids.len(), all.len(), "duplicate setting ids");
 

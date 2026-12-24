@@ -574,6 +574,10 @@
     <string name="amphora_set_turnip_title">Turnip Debug Flags</string>
     <string name="amphora_set_turnip_summary">Comma-separated TU_DEBUG flags passed to Turnip.</string>
     <string name="amphora_set_turnip_rationale">For diagnosing GPU driver issues only.</string>
+    <string name="amphora_set_vulkan_driver_title">Vulkan Driver</string>
+    <string name="amphora_set_vulkan_driver_summary">Choose the Vulkan HAL used by this game.</string>
+    <string name="amphora_set_vulkan_driver_rationale">Auto selects a backend for the detected GPU. Manual choices are for compatibility testing; an incompatible driver can cause rendering artifacts, a black screen, or a failed launch. The selection is stored per game.</string>
+    <string name="amphora_set_vulkan_driver_verify">Session log: vulkan-driver-load reports the selected backend and whether its library was loaded.</string>
     <string name="amphora_kbm_wheel">Wheel</string>
     <string name="amphora_kbm_wheel_cancel">Center to cancel</string>
     <string name="amphora_kbm_orbit">Orbit</string>
