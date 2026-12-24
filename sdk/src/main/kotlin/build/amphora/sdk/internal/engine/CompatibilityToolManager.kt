@@ -5,6 +5,7 @@ import android.net.Uri
 import build.amphora.core.CancelToken
 import build.amphora.core.ExtractObserver
 import build.amphora.core.ExtractProgress
+import build.amphora.core.RuntimeStoreException
 import build.amphora.sdk.engine.InstalledRuntime
 import build.amphora.sdk.engine.Recipe
 import build.amphora.sdk.engine.RuntimeArtifact
@@ -18,6 +19,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -148,6 +150,8 @@ public class CompatibilityToolManager(
                 refresh()
                 _tools.value.firstOrNull { it.id == toolId }
                     ?: throw IOException("Compatibility tool was installed but failed its post-install verification")
+            } catch (error: RuntimeStoreException.Cancelled) {
+                throw CancellationException("Compatibility tool import cancelled", error)
             } finally {
                 archive.delete()
             }
