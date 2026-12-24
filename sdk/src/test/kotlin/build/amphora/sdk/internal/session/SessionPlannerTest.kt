@@ -289,7 +289,15 @@ class SessionPlannerTest {
         assertEquals(listOf("x64 binaries require FEX (M2), not included in this recipe"), warnings(PeArch.X64))
         assertEquals(emptyList<String>(), warnings(PeArch.Arm64))
         assertEquals(emptyList<String>(), warnings(PeArch.Arm64ec))
-        assertEquals(emptyList<String>(), warnings(PeArch.X64, recipe(Component.Wine, Component.Fex)))
+        val runtimeWithFex = InstalledRuntime(
+            manifest().copy(fex = FexInfo("FEX-test", "test")),
+            runtime.dir,
+        )
+        assertEquals(
+            emptyList<String>(),
+            planner(recipe(Component.Wine, Component.Fex))
+                .plan(LaunchTarget.Play(game(arch = PeArch.X64)), runtimeWithFex, NOW).warnings,
+        )
     }
 
     @Test
