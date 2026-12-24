@@ -237,8 +237,12 @@ public class CompatibilityToolManager(
         if (!catalogFile.isFile) return emptyList()
         return runCatching {
             val parsed = json.decodeFromString<CompatibilityToolCatalog>(catalogFile.readText())
-            if (parsed.schemaVersion != CATALOG_SCHEMA) emptyList() else parsed.tools
-                .filter { SAFE_TOOL_ID.matches(it.id) && it.id == it.artifact.sha256.take(24) }
+            if (parsed.schemaVersion != CATALOG_SCHEMA) {
+                emptyList()
+            } else {
+                parsed.tools
+                    .filter { SAFE_TOOL_ID.matches(it.id) && it.id == it.artifact.sha256.take(24) }
+            }
         }.getOrDefault(emptyList())
     }
 
@@ -295,10 +299,7 @@ public class CompatibilityToolManager(
     )
 
     @Serializable
-    private data class CompatibilityToolRecord(
-        val id: String,
-        val artifact: RuntimeArtifact,
-    )
+    private data class CompatibilityToolRecord(val id: String, val artifact: RuntimeArtifact)
 
     private companion object {
         const val CATALOG_SCHEMA = 1
