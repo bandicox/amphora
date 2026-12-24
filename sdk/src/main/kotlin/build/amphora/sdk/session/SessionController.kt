@@ -134,6 +134,7 @@ public class SessionController internal constructor(
             io = io,
             baseUrl = recipe?.shaderCacheUrl,
             installedRuntime = { runtime.current },
+            selectedRuntimeForGame = { gameId -> planner.selectedRuntimeForGame(gameId, runtime.current) },
             shaderCloudMode = shaderCloudMode,
             backend = ShaderCacheCoordinator.DefaultBackend(context),
         )
