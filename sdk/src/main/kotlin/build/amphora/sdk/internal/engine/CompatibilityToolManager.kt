@@ -8,6 +8,8 @@ import build.amphora.core.ExtractProgress
 import build.amphora.sdk.engine.InstalledRuntime
 import build.amphora.sdk.engine.Recipe
 import build.amphora.sdk.engine.RuntimeArtifact
+import build.amphora.sdk.internal.engine.CoreRuntimeBridge.toCore
+import build.amphora.sdk.internal.engine.CoreRuntimeBridge.toSdk
 import build.amphora.sdk.internal.io.deleteTree
 import build.amphora.sdk.internal.io.writeTextAtomically
 import java.io.File
