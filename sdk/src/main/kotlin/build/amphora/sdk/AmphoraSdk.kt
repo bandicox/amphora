@@ -154,7 +154,7 @@ public class AmphoraSdk private constructor(context: Context) {
     public val vulkanDrivers: VulkanDriverManager = VulkanDriverManager(app)
 
     /** Imported full compatibility runtimes and per-game tool selections. */
-    internal val compatibilityTools: CompatibilityToolManager =
+    public val compatibilityTools: CompatibilityToolManager =
         CompatibilityToolManager(app, paths.root, bundledRecipe, sessionBusy = { sessions.isBusy() })
 
     private val probedGpu: Pair<String?, Int?> by lazy { DeviceProbe.probeGpu() }
