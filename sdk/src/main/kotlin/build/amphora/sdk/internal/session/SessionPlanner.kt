@@ -5,6 +5,7 @@ import android.content.Context
 import build.amphora.sdk.R
 import build.amphora.sdk.container.PrefixStore
 import build.amphora.sdk.engine.Component
+import build.amphora.sdk.internal.engine.CompatibilityToolManager
 import build.amphora.sdk.engine.FixIniPatch
 import build.amphora.sdk.engine.InstalledRuntime
 import build.amphora.sdk.engine.Recipe
@@ -47,6 +48,7 @@ internal data class Plan(
     val iniPatches: List<FixIniPatch> = emptyList(),
     val appliedFixNotes: List<String> = emptyList(),
     val fexVersion: String? = null,
+    val runtime: InstalledRuntime? = null,
 )
 
 /** The display a session goes full screen on, in pixels and active Hz, either orientation. */
@@ -64,6 +66,7 @@ internal class SessionPlanner(
     private val gameMode: () -> Int = { SessionPerformance.gameMode(context) },
     private val recipeProvider: (() -> Recipe)? = null,
     private val vulkanDrivers: VulkanDriverManager? = null,
+    private val compatibilityTools: CompatibilityToolManager? = null,
     private val screen: () -> ScreenSize,
 ) {
     private val initialRecipe: Recipe = recipe
@@ -76,6 +79,7 @@ internal class SessionPlanner(
     ): Plan {
         val playGame = (target as? LaunchTarget.Play)?.game
         val scopeGame = playGame ?: (target as? LaunchTarget.Tool)?.game
+        val selectedRuntime = scopeGame?.id?.let { compatibilityTools?.selectedForGame(it) } ?: runtime
         val (rawResolved, scopeMatchingRules) = settings.resolveWithFixes(scopeGame)
         val (resolved, gameModeNote) = applyAndroidGameModeDefaults(rawResolved, gameMode())
         val prefixId = scopeGame?.prefixId ?: Game.DEFAULT_PREFIX
@@ -95,7 +99,7 @@ internal class SessionPlanner(
         val importedDriver = scopeGame?.id?.let { vulkanDrivers?.selectedForGame(it) }
         val selectedDriver =
             VulkanDriverRouter.select(
-                runtime,
+                selectedRuntime,
                 gpuName,
                 adreno,
                 driverPreference,
@@ -106,7 +110,7 @@ internal class SessionPlanner(
                 resolved,
                 engineEnv(
                     paths,
-                    runtime,
+                    selectedRuntime,
                     prefixDir,
                     cacheDir,
                     recordShaders = playGame != null,
@@ -114,7 +118,7 @@ internal class SessionPlanner(
                     displayHz = effectiveDisplayHz,
                 ),
                 playGame?.detectedAppId,
-                engineDllOverrides(runtime, prefixDir),
+                engineDllOverrides(selectedRuntime, prefixDir),
                 extraEnv = extras.env,
             )
 
@@ -160,7 +164,7 @@ internal class SessionPlanner(
                         exe.path,
                     )
                 }
-                if (!target.game.arch.native && Component.Fex !in recipe.components) {
+                if (!target.game.arch.native && selectedRuntime.manifest.fex == null) {
                     warnings += context.sdkString(
                         R.string.amphora_warn_needs_fex,
                         "${target.game.arch.label} binaries require FEX (${Component.Fex.milestone}), not included in this recipe",
@@ -186,10 +190,10 @@ internal class SessionPlanner(
                 id = id,
                 title = title,
                 gameId = playGame?.id,
-                runtimeName = runtime.manifest.name,
-                loader = runtime.loader.path,
-                server = runtime.server.path,
-                unixLibDir = runtime.unixLibDir.path,
+                runtimeName = selectedRuntime.manifest.name,
+                loader = selectedRuntime.loader.path,
+                server = selectedRuntime.server.path,
+                unixLibDir = selectedRuntime.unixLibDir.path,
                 prefixDir = prefixDir.path,
                 workingDir = workingDir.path,
                 command = command,
@@ -225,7 +229,8 @@ internal class SessionPlanner(
             registryEntries = installScriptRegistry + fixRegistryEntries + extras.registryEntries,
             iniPatches = fixIniPatches,
             appliedFixNotes = appliedFixNotes,
-            fexVersion = runtime.manifest.fex?.let { "${it.version}:${it.commit}" },
+            fexVersion = runtime.manifest.fex?.let { "${it.version}:${it.commit}" },,
+            runtime = selectedRuntime
         )
     }
 
