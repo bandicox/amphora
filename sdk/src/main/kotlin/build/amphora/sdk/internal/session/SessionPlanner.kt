@@ -71,6 +71,12 @@ internal class SessionPlanner(
 ) {
     private val initialRecipe: Recipe = recipe
     private val recipe: Recipe get() = recipeProvider?.invoke() ?: initialRecipe
+
+    internal fun selectedRuntimeFor(target: LaunchTarget, fallback: InstalledRuntime): InstalledRuntime {
+        val game = (target as? LaunchTarget.Play)?.game ?: (target as? LaunchTarget.Tool)?.game
+        return game?.id?.let { compatibilityTools?.selectedForGame(it) } ?: fallback
+    }
+
     suspend fun plan(
         target: LaunchTarget,
         runtime: InstalledRuntime,
@@ -78,8 +84,7 @@ internal class SessionPlanner(
         extras: LaunchExtras = LaunchExtras.Empty,
     ): Plan {
         val playGame = (target as? LaunchTarget.Play)?.game
-        val scopeGame = playGame ?: (target as? LaunchTarget.Tool)?.game
-        val selectedRuntime = scopeGame?.id?.let { compatibilityTools?.selectedForGame(it) } ?: runtime
+        val selectedRuntime = selectedRuntimeFor(target, runtime)
         val (rawResolved, scopeMatchingRules) = settings.resolveWithFixes(scopeGame)
         val (resolved, gameModeNote) = applyAndroidGameModeDefaults(rawResolved, gameMode())
         val prefixId = scopeGame?.prefixId ?: Game.DEFAULT_PREFIX
