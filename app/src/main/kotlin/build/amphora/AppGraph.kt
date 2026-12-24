@@ -39,6 +39,7 @@ import build.amphora.plugins.DownloadTelemetry
 import build.amphora.plugins.PluginArtworkCache
 import build.amphora.sdk.AmphoraLocale
 import build.amphora.sdk.AmphoraSdk
+import build.amphora.sdk.internal.engine.CompatibilityToolManager
 import build.amphora.sdk.engine.AddonResult
 import build.amphora.sdk.engine.AddonState
 import build.amphora.sdk.engine.Component
@@ -88,6 +89,9 @@ class AppGraph(val app: Application) {
     /** Work that must outlive the screen that started it: launches, removals. */
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val sdk: AmphoraSdk = AmphoraSdk.get(app)
+    val compatibilityTools: CompatibilityToolManager by lazy {
+        CompatibilityToolManager(app, sdk.dataDir, sdk.recipe, sessionBusy = { sdk.sessions.isBusy() })
+    }
     val messages = Messages()
     val prefs = UiPrefs(app)
     val launcher =
