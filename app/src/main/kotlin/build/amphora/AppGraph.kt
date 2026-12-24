@@ -90,7 +90,7 @@ class AppGraph(val app: Application) {
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val sdk: AmphoraSdk = AmphoraSdk.get(app)
     val compatibilityTools: CompatibilityToolManager by lazy {
-        CompatibilityToolManager(app, sdk.dataDir, sdk.recipe, sessionBusy = { sdk.sessions.isBusy() })
+        CompatibilityToolManager(app, sdk.dataDir, sdk.recipe, sessionBusy = { sdk.sessions.state.value !is SessionState.Idle })
     }
     val messages = Messages()
     val prefs = UiPrefs(app)
