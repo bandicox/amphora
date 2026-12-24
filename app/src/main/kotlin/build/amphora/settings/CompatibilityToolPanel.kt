@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -27,6 +28,8 @@ import build.amphora.ui.components.Panel
 import build.amphora.ui.components.SectionHeader
 import build.amphora.ui.theme.Amphora
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 /** Steam-style per-game selector for complete Amphora-compatible Proton/Wine runtime builds. */
@@ -40,6 +43,7 @@ internal fun CompatibilityToolPanel(game: Game) {
     val selectedId = selections[game.id]
     val canMutate = session is SessionState.Idle
     val scope = rememberCoroutineScope()
+    LaunchedEffect(manager) { withContext(Dispatchers.IO) { manager.refresh() } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
