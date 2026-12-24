@@ -26,6 +26,7 @@ import build.amphora.ui.components.ButtonSize
 import build.amphora.ui.components.Panel
 import build.amphora.ui.components.SectionHeader
 import build.amphora.ui.theme.Amphora
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Steam-style per-game selector for complete Amphora-compatible Proton/Wine runtime builds. */
@@ -51,6 +52,8 @@ internal fun CompatibilityToolPanel(game: Game) {
                         "Imported " + imported.name + " (" + imported.version + ") and selected it for this game.",
                         Message.Tone.Ok,
                     )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (error: Exception) {
                     graph.messages.show(
                         "Compatibility tool import failed: " + (error.message ?: error.javaClass.simpleName),
@@ -156,7 +159,7 @@ internal fun CompatibilityToolPanel(game: Game) {
                 }
             }
             Text(
-                "An imported tool replaces the complete runtime for the next launch of this game. Vulkan driver selection remains separate. Import validation confirms the Amphora archive structure and integrity, not game compatibility or device performance.",
+                "An imported tool replaces the complete runtime for the next launch of this game. Vulkan driver selection remains separate. SHA-256 identifies the archive but does not verify its publisher; import validation does not prove game compatibility or device performance.",
                 style = MaterialTheme.typography.labelSmall,
                 color = Amphora.colors.textMuted,
             )
