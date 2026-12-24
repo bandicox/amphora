@@ -15,6 +15,7 @@ import build.amphora.sdk.engine.RuntimeSource
 import build.amphora.sdk.engine.VulkanDriverManager
 import build.amphora.sdk.internal.AmphoraLog
 import build.amphora.sdk.internal.AmphoraPaths
+import build.amphora.sdk.internal.engine.CompatibilityToolManager
 import build.amphora.sdk.internal.engine.Downloader
 import build.amphora.sdk.internal.io.emptyTrash
 import build.amphora.sdk.internal.io.moveToTrashAndDelete
@@ -137,6 +138,7 @@ public class AmphoraSdk private constructor(context: Context) {
             sessions.cancelShaderUploads(game.id)
             settings.forget(game.id)
             vulkanDrivers.selectForGame(game.id, null)
+            compatibilityTools.selectForGame(game.id, null)
             val shared = game.prefixId == Game.DEFAULT_PREFIX || remaining.any { it.prefixId == game.prefixId }
             if (!shared) prefixes.delete(game.prefixId)
             withContext(io) {
@@ -150,6 +152,10 @@ public class AmphoraSdk private constructor(context: Context) {
 
     /** Imported Vulkan HAL catalog and per-game selections, private to this app. */
     public val vulkanDrivers: VulkanDriverManager = VulkanDriverManager(app)
+
+    /** Imported full compatibility runtimes and per-game tool selections. */
+    internal val compatibilityTools: CompatibilityToolManager =
+        CompatibilityToolManager(app, paths.root, bundledRecipe, sessionBusy = { sessions.isBusy() })
 
     private val probedGpu: Pair<String?, Int?> by lazy { DeviceProbe.probeGpu() }
 
@@ -170,6 +176,7 @@ public class AmphoraSdk private constructor(context: Context) {
                 recipeProvider = { activeRecipe.value },
                 screen = { screenSize(app) },
                 vulkanDrivers = vulkanDrivers,
+                compatibilityTools = compatibilityTools,
             ),
             prefixes = prefixes,
             library = library,
