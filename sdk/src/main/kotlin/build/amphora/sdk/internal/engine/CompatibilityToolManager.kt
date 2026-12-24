@@ -11,7 +11,6 @@ import build.amphora.sdk.engine.Recipe
 import build.amphora.sdk.engine.RuntimeArtifact
 import build.amphora.sdk.internal.engine.CoreRuntimeBridge.toCore
 import build.amphora.sdk.internal.engine.CoreRuntimeBridge.toSdk
-import build.amphora.sdk.internal.io.deleteTree
 import build.amphora.sdk.internal.io.writeTextAtomically
 import java.io.File
 import java.io.FileInputStream
@@ -146,7 +145,7 @@ public class CompatibilityToolManager(
                 try {
                     writeCatalog(existing + record)
                 } catch (error: Exception) {
-                    runCatching { deleteTree(installed.dir) }
+                    runCatching { store.cleanStale(existing.map { it.artifact.name }) }
                     throw error
                 }
                 refresh()
@@ -185,11 +184,14 @@ public class CompatibilityToolManager(
             val record = records.firstOrNull { it.id == toolId } ?: return@withLock false
             val root = runtimesDir.canonicalFile
             val target = File(runtimesDir, record.artifact.name).canonicalFile
-            if (!target.toPath().startsWith(root.toPath()) || target == root || !target.isDirectory) {
+            if (!target.toPath().startsWith(root.toPath()) || target == root) {
                 return@withLock false
             }
             if (sessionBusy()) return@withLock false
-            deleteTree(target)
+            val keepNames = records.filterNot { it.id == toolId }.map { it.artifact.name }
+            if (runCatching { store.cleanStale(keepNames) }.isFailure || target.exists()) {
+                return@withLock false
+            }
             writeCatalog(records.filterNot { it.id == toolId })
             val updatedSelections = readSelections().filterValues { it != toolId }
             writeSelections(updatedSelections)
