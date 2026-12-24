@@ -25,6 +25,33 @@ class CompatibilityToolArchiveTest {
     }
 
     @Test
+    fun readsTxzAsEquivalentXzCompressedTar() {
+        val file = archive(manifestJson(), "amphora-runtime.json", suffix = ".txz")
+        try {
+            val manifest = CompatibilityToolArchive.readManifest(file, currentSdk = 35)
+            assertEquals("proton-ge-arm64-test", manifest.name)
+            assertTrue(file.name.endsWith(".txz"))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun rejectsGameNativeWcpWithSpecificFormatMessage() {
+        val file = archive("""{"type":"Proton","versionName":"11.0-3"}""", "profile.json")
+        try {
+            val error = runCatching {
+                CompatibilityToolArchive.readManifest(file, currentSdk = 35)
+            }.exceptionOrNull()
+            assertTrue(error is IOException)
+            assertTrue(error?.message.orEmpty().contains("WCP"))
+            assertTrue(error?.message.orEmpty().contains("cannot be imported directly"))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun rejectsDesktopLinuxProtonTarget() {
         val file = archive(manifestJson().replace("android-arm64-bionic", "linux-x86_64-gnu"), "amphora-runtime.json")
         try {
@@ -80,8 +107,8 @@ class CompatibilityToolArchiveTest {
         }
     """.trimIndent()
 
-    private fun archive(manifest: String, entryName: String): File {
-        val file = File.createTempFile("amphora-compat-", ".tar.xz")
+    private fun archive(manifest: String, entryName: String, suffix: String = ".tar.xz"): File {
+        val file = File.createTempFile("amphora-compat-", suffix)
         XZOutputStream(FileOutputStream(file), LZMA2Options()).use { output ->
             writeTarEntry(output, entryName, manifest.encodeToByteArray())
             output.write(ByteArray(1024))
