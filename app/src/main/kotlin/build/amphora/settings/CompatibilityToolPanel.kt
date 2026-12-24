@@ -146,7 +146,11 @@ internal fun CompatibilityToolPanel(game: Game) {
                                 scope.launch {
                                     val removed = manager.removeTool(tool.id)
                                     graph.messages.show(
-                                        if (removed) "Removed " + tool.name + "." else "Could not remove " + tool.name + ".",
+                                        if (removed) {
+                                            "Removed " + tool.name + "."
+                                        } else {
+                                            "Could not remove " + tool.name + "."
+                                        },
                                         if (removed) Message.Tone.Ok else Message.Tone.Error,
                                     )
                                 }
