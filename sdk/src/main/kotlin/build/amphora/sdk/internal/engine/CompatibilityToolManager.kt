@@ -111,7 +111,9 @@ public class CompatibilityToolManager(
                 val toolId = digest.take(24)
                 val existing = readCatalog()
                 if (existing.any { it.artifact.name == manifest.name }) {
-                    throw IOException("A compatibility tool named ${manifest.name} is already installed; use a unique versioned build name")
+                    throw IOException(
+                        "A compatibility tool named ${manifest.name} is already installed; use a unique versioned build name",
+                    )
                 }
 
                 val artifact = RuntimeArtifact(
@@ -127,7 +129,11 @@ public class CompatibilityToolManager(
                     channelSeq = bundledRecipe.channelSeq.coerceAtLeast(0).toUInt(),
                     artifact = artifact.toCore(),
                 )
-                if (sessionBusy()) throw IOException("A game session started before installation; compatibility tool import was stopped")
+                if (sessionBusy()) {
+                    throw IOException(
+                        "A game session started before installation; compatibility tool import was stopped",
+                    )
+                }
                 val cancelToken = CancelToken()
                 val installed = CoreRuntimeBridge.withImmediateCancelHook(onCancel = { cancelToken.cancel() }) {
                     store.installTicket(
