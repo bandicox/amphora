@@ -25,7 +25,8 @@ internal fun engineEnv(
     timeZoneId: String? = TimeZone.getDefault().id,
 ): Map<String, String> = linkedMapOf<String, String>(
     "WINEPREFIX" to prefixDir.path,
-    "LD_LIBRARY_PATH" to (runtime.libraryPath + selectedDriver?.libraryDirectories.orEmpty()).distinct().joinToString(":") { it.path },
+    "LD_LIBRARY_PATH" to
+        (runtime.libraryPath + selectedDriver?.libraryDirectories.orEmpty()).distinct().joinToString(":") { it.path },
     "HOME" to paths.home.path,
     // Proton's user name, so save paths under drive_c/users match Proton's.
     "USER" to "steamuser",

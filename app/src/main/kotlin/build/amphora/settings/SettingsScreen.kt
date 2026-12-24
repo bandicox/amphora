@@ -1341,7 +1341,6 @@ private val EDGE_BOTTOM_ROOM = 44.dp
 /** How far such a column's rows fade out above the system bar. */
 private val EDGE_FADE = 18.dp
 
-
 @Composable
 private fun ManualVulkanDriverPanel(
     game: Game,
@@ -1403,7 +1402,11 @@ private fun ManualVulkanDriverPanel(
                 enabled = canMutateDrivers,
             )
             if (drivers.isEmpty()) {
-                Text("No custom drivers imported.", style = MaterialTheme.typography.bodySmall, color = Amphora.colors.textMuted)
+                Text(
+                    "No custom drivers imported.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Amphora.colors.textMuted,
+                )
             } else {
                 drivers.forEach { driver ->
                     Row(

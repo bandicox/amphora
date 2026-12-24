@@ -126,8 +126,11 @@ internal object VulkanDriverRouter {
                 "PanVK was forced on GPU '${gpu ?: "unknown"}'; the tested allowlist is Mali-G57."
             selected.backend == VulkanBackend.TURNIP && (adreno == null || adreno !in 700..899) ->
                 "Turnip was forced on GPU '${gpu ?: "unknown"}'; this runtime's tested target is Adreno 7xx/8xx."
-            selected.backend == VulkanBackend.CUSTOM && importedDriver?.supportedGpu.orEmpty().isNotEmpty() &&
-                importedDriver!!.supportedGpu.none { supported -> gpu?.contains(supported, ignoreCase = true) == true } ->
+            selected.backend == VulkanBackend.CUSTOM &&
+                importedDriver?.supportedGpu.orEmpty().isNotEmpty() &&
+                importedDriver!!.supportedGpu.none { supported ->
+                    gpu?.contains(supported, ignoreCase = true) == true
+                } ->
                 "Imported driver does not list GPU '${gpu ?: "unknown"}' as supported."
             selected.backend == VulkanBackend.CUSTOM ->
                 "Imported driver compatibility is unverified; ELF header validation does not prove Vulkan HAL support."

@@ -8,7 +8,10 @@ import org.junit.Test
 class VulkanDriverPackageValidationTest {
     @Test
     fun `accepts safe relative library paths`() {
-        assertEquals("lib/libvulkan_panfrost.so", VulkanDriverPackageValidation.archivePath("lib/libvulkan_panfrost.so"))
+        assertEquals(
+            "lib/libvulkan_panfrost.so",
+            VulkanDriverPackageValidation.archivePath("lib/libvulkan_panfrost.so"),
+        )
     }
 
     @Test
