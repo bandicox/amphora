@@ -203,7 +203,7 @@ public class CompatibilityToolManager(
     }
 
     /** Revalidates the on-disk catalog. Safe to call after import/removal or app restart. */
-    public fun refresh() = synchronized(lock) {
+    public fun refresh(): Unit = synchronized(lock) {
         val visible = readCatalog().mapNotNull { record ->
             val installed = runCatching { store.inspectInstalled(record.artifact.toCore())?.toSdk() }.getOrNull()
                 ?: return@mapNotNull null
