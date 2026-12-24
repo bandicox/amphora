@@ -61,7 +61,9 @@ internal object CompatibilityToolArchive {
         val declaredMinSdk = root["minSdk"]?.jsonPrimitive?.intOrNull
             ?: throw IOException("Runtime manifest is missing a valid minSdk")
         if (declaredMinSdk < 30 || declaredMinSdk > currentSdk) {
-            throw IOException("Compatibility tool requires Android API $declaredMinSdk; this device supports API $currentSdk")
+            throw IOException(
+                "Compatibility tool requires Android API $declaredMinSdk; this device supports API $currentSdk",
+            )
         }
 
         val manifest = try {
