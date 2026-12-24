@@ -66,7 +66,7 @@ internal class SessionPlanner(
     private val gameMode: () -> Int = { SessionPerformance.gameMode(context) },
     private val recipeProvider: (() -> Recipe)? = null,
     private val vulkanDrivers: VulkanDriverManager? = null,
-    private val compatibilityTools: CompatibilityToolManager? = null,
+    private val compatibilityTools: () -> CompatibilityToolManager? = { null },
     private val screen: () -> ScreenSize,
 ) {
     private val initialRecipe: Recipe = recipe
@@ -74,11 +74,11 @@ internal class SessionPlanner(
 
     internal fun selectedRuntimeFor(target: LaunchTarget, fallback: InstalledRuntime): InstalledRuntime {
         val game = (target as? LaunchTarget.Play)?.game ?: (target as? LaunchTarget.Tool)?.game
-        return game?.id?.let { compatibilityTools?.selectedForGame(it) } ?: fallback
+        return game?.id?.let { compatibilityTools()?.selectedForGame(it) } ?: fallback
     }
 
     internal fun selectedRuntimeForGame(gameId: String, fallback: InstalledRuntime?): InstalledRuntime? =
-        fallback?.let { compatibilityTools?.selectedForGame(gameId) ?: it }
+        fallback?.let { compatibilityTools()?.selectedForGame(gameId) ?: it }
 
     suspend fun plan(
         target: LaunchTarget,
