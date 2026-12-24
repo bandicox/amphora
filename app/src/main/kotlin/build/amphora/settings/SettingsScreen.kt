@@ -307,6 +307,7 @@ fun SettingsScreen(gameId: String?, onBack: (() -> Unit)?, initialRecommendedOnl
                             searchController = searchController,
                         )
                         if (game != null) {
+                            CompatibilityToolPanel(game)
                             ManualVulkanDriverPanel(
                                 game = game,
                                 selectedPreference = state.item("graphics.vulkanDriver")?.value ?: "auto",
@@ -486,6 +487,9 @@ fun SettingsScreen(gameId: String?, onBack: (() -> Unit)?, initialRecommendedOnl
                             )
                         }
                         if (game != null) {
+                            item(key = "compatibility-tools") {
+                                CompatibilityToolPanel(game)
+                            }
                             item(key = "manual-vulkan-driver") {
                                 ManualVulkanDriverPanel(
                                     game = game,
