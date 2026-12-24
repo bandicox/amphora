@@ -130,7 +130,7 @@ public class CompatibilityToolManager(
                     )
                 }
                 val cancelToken = CancelToken()
-                val installed = CoreRuntimeBridge.withImmediateCancelHook(onCancel = { cancelToken.cancel() }) {
+                CoreRuntimeBridge.withImmediateCancelHook(onCancel = { cancelToken.cancel() }) {
                     store.installTicket(
                         ticket = ticket,
                         archivePath = archive.absolutePath,
@@ -139,7 +139,7 @@ public class CompatibilityToolManager(
                         },
                         cancel = cancelToken,
                     )
-                }.toSdk()
+                }
 
                 val record = CompatibilityToolRecord(id = toolId, artifact = artifact)
                 try {
