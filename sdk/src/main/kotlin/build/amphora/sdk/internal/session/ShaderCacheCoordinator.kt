@@ -45,6 +45,7 @@ internal class ShaderCacheCoordinator(
     private val io: CoroutineContext,
     private val baseUrl: String?,
     private val installedRuntime: () -> InstalledRuntime?,
+    private val selectedRuntimeForGame: (String) -> InstalledRuntime? = { null },
     private val shaderCloudMode: suspend (Game) -> String,
     private val backend: Backend,
 ) {
@@ -240,7 +241,7 @@ internal class ShaderCacheCoordinator(
         log: (String) -> Unit,
     ) {
         val base = baseUrl?.takeIf { it.isNotBlank() } ?: return
-        val runtime = installedRuntime() ?: return
+        val runtime = selectedRuntimeForGame(gameId) ?: installedRuntime() ?: return
         val connection = AtomicReference<HttpURLConnection?>(null)
         val job =
             scope.launch(io, start = CoroutineStart.LAZY) {
