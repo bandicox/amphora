@@ -42,8 +42,8 @@ import build.amphora.sdk.AmphoraSdk
 import build.amphora.sdk.engine.AddonResult
 import build.amphora.sdk.engine.AddonState
 import build.amphora.sdk.engine.Component
-import build.amphora.sdk.internal.engine.CompatibilityToolManager
 import build.amphora.sdk.engine.RedistPackage
+import build.amphora.sdk.internal.engine.CompatibilityToolManager
 import build.amphora.sdk.library.Game
 import build.amphora.sdk.session.LaunchEstimate
 import build.amphora.sdk.session.LaunchExtras
