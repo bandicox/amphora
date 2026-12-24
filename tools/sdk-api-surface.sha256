@@ -1,6 +1,6 @@
 # :sdk public binary API snapshot (javap -public -constants). Do not edit by hand.
 # Regenerate alongside intentional public API changes: tools/check-sdk-api.sh --update
-sha256:dbd6ca1f72c57b36a6cf1069cd0aaf75517902c29cf2d0b0e421e979d401c268
+sha256:5e2a3d88ccb8cd2e74d9c1b04ce302bc6c93f7b011a68b5a225c6e9e47158b05
 public final class build.amphora.sdk.AmphoraLocale {
   public final android.content.Context wrap(android.content.Context);
   public final build.amphora.sdk.AppLanguage current(android.content.Context);
@@ -15,6 +15,7 @@ public final class build.amphora.sdk.AmphoraSdk {
   public final build.amphora.sdk.engine.Recipe getRecipe();
   public final build.amphora.sdk.engine.RedistManager getRedist();
   public final build.amphora.sdk.engine.RuntimeManager getRuntime();
+  public final build.amphora.sdk.engine.VulkanDriverManager getVulkanDrivers();
   public final build.amphora.sdk.library.GameLibrary getLibrary();
   public final build.amphora.sdk.logs.LogStore getLogs();
   public final build.amphora.sdk.session.SessionController getSessions();
@@ -536,6 +537,33 @@ public final class build.amphora.sdk.engine.GameFix {
 public final class build.amphora.sdk.engine.GameFix$Companion {
   public build.amphora.sdk.engine.GameFix$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
   public final kotlinx.serialization.KSerializer<build.amphora.sdk.engine.GameFix> serializer();
+}
+public final class build.amphora.sdk.engine.ImportedVulkanDriver {
+  public boolean equals(java.lang.Object);
+  public build.amphora.sdk.engine.ImportedVulkanDriver(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.io.File, java.util.List, java.util.List, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public build.amphora.sdk.engine.ImportedVulkanDriver(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.io.File, java.util.List<? extends java.io.File>, java.util.List<java.lang.String>);
+  public final build.amphora.sdk.engine.ImportedVulkanDriver copy(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.io.File, java.util.List<? extends java.io.File>, java.util.List<java.lang.String>);
+  public final java.io.File component7();
+  public final java.io.File getDirectory();
+  public final java.lang.String component1();
+  public final java.lang.String component2();
+  public final java.lang.String component3();
+  public final java.lang.String component4();
+  public final java.lang.String component5();
+  public final java.lang.String component6();
+  public final java.lang.String getAbi();
+  public final java.lang.String getEntry();
+  public final java.lang.String getId();
+  public final java.lang.String getName();
+  public final java.lang.String getSha256();
+  public final java.lang.String getVersion();
+  public final java.util.List<java.io.File> component8();
+  public final java.util.List<java.io.File> getLibraryDirectories();
+  public final java.util.List<java.lang.String> component9();
+  public final java.util.List<java.lang.String> getSupportedGpu();
+  public int hashCode();
+  public java.lang.String toString();
+  public static build.amphora.sdk.engine.ImportedVulkanDriver copy$default(build.amphora.sdk.engine.ImportedVulkanDriver, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.io.File, java.util.List, java.util.List, int, java.lang.Object);
 }
 public final class build.amphora.sdk.engine.InstallPhase extends java.lang.Enum<build.amphora.sdk.engine.InstallPhase> {
   public final int getLabelRes();
@@ -1232,6 +1260,24 @@ public final class build.amphora.sdk.engine.VerifyResult {
   public int hashCode();
   public java.lang.String toString();
   public static build.amphora.sdk.engine.VerifyResult copy$default(build.amphora.sdk.engine.VerifyResult, boolean, java.lang.String, int, java.lang.Object);
+}
+public final class build.amphora.sdk.engine.VulkanDriverManager {
+  public build.amphora.sdk.engine.VulkanDriverManager(android.content.Context);
+  public final boolean selectForGame(java.lang.String, java.lang.String);
+  public final build.amphora.sdk.engine.ImportedVulkanDriver selectedForGame(java.lang.String);
+  public final java.lang.Object importDriver(android.net.Uri, kotlin.coroutines.Continuation<? super build.amphora.sdk.engine.ImportedVulkanDriver>);
+  public final java.lang.Object removeDriver(java.lang.String, kotlin.coroutines.Continuation<? super java.lang.Boolean>);
+  public final kotlinx.coroutines.flow.StateFlow<java.util.List<build.amphora.sdk.engine.ImportedVulkanDriver>> getDrivers();
+  public final void refresh();
+  public static final build.amphora.sdk.engine.VulkanDriverManager$Companion Companion;
+}
+public final class build.amphora.sdk.engine.VulkanDriverManager$Companion {
+  public build.amphora.sdk.engine.VulkanDriverManager$Companion(kotlin.jvm.internal.DefaultConstructorMarker);
+}
+public final class build.amphora.sdk.engine.VulkanDriverPackageValidation {
+  public final boolean isArm64SharedLibrary(byte[]);
+  public final java.lang.String archivePath(java.lang.String);
+  public static final build.amphora.sdk.engine.VulkanDriverPackageValidation INSTANCE;
 }
 public final class build.amphora.sdk.engine.WglInfo {
   public boolean equals(java.lang.Object);
