@@ -63,8 +63,8 @@ internal class SessionPlanner(
     private val gpu: () -> Pair<String?, Int?> = { "Adreno (TM) 830" to 830 },
     private val gameMode: () -> Int = { SessionPerformance.gameMode(context) },
     private val recipeProvider: (() -> Recipe)? = null,
-    private val screen: () -> ScreenSize,
     private val vulkanDrivers: VulkanDriverManager? = null,
+    private val screen: () -> ScreenSize,
 ) {
     private val initialRecipe: Recipe = recipe
     private val recipe: Recipe get() = recipeProvider?.invoke() ?: initialRecipe
