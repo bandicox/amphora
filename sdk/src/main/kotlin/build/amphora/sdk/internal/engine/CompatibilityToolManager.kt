@@ -81,10 +81,6 @@ public class CompatibilityToolManager(
         trustedPublicKeys = CoreRuntimeBridge.defaultTrustedPublicKeysMap(),
     )
 
-    init {
-        refresh()
-    }
-
     /**
      * Imports a .tar.xz package through SAF, validates its Android target, then
      * installs it with the same Rust RuntimeStore used by Amphora's bundled runtime.
