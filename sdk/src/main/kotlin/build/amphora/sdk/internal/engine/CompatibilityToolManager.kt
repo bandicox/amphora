@@ -89,6 +89,7 @@ public class CompatibilityToolManager(
      */
     public suspend fun importTool(uri: Uri): ImportedCompatibilityTool = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
+            if (sessionBusy()) throw IOException("Cannot import a compatibility tool while a game session is active")
             area.mkdirs()
             incomingDir.mkdirs()
             val archive = File(incomingDir, "import-${UUID.randomUUID()}.tar.xz")
@@ -124,14 +125,18 @@ public class CompatibilityToolManager(
                     channelSeq = bundledRecipe.channelSeq.coerceAtLeast(0).toUInt(),
                     artifact = artifact.toCore(),
                 )
-                val installed = store.installTicket(
-                    ticket = ticket,
-                    archivePath = archive.absolutePath,
-                    observer = object : ExtractObserver {
-                        override fun onProgress(progress: ExtractProgress) = Unit
-                    },
-                    cancel = CancelToken(),
-                ).toSdk()
+                if (sessionBusy()) throw IOException("A game session started before installation; compatibility tool import was stopped")
+                val cancelToken = CancelToken()
+                val installed = CoreRuntimeBridge.withImmediateCancelHook(onCancel = { cancelToken.cancel() }) {
+                    store.installTicket(
+                        ticket = ticket,
+                        archivePath = archive.absolutePath,
+                        observer = object : ExtractObserver {
+                            override fun onProgress(progress: ExtractProgress) = Unit
+                        },
+                        cancel = cancelToken,
+                    )
+                }.toSdk()
 
                 val record = CompatibilityToolRecord(id = toolId, artifact = artifact)
                 try {
@@ -169,6 +174,7 @@ public class CompatibilityToolManager(
     public suspend fun removeTool(toolId: String): Boolean = withContext(Dispatchers.IO) {
         if (!SAFE_TOOL_ID.matches(toolId) || sessionBusy()) return@withContext false
         mutationMutex.withLock {
+            if (sessionBusy()) return@withLock false
             val records = readCatalog()
             val record = records.firstOrNull { it.id == toolId } ?: return@withLock false
             val root = runtimesDir.canonicalFile
@@ -176,6 +182,7 @@ public class CompatibilityToolManager(
             if (!target.toPath().startsWith(root.toPath()) || target == root || !target.isDirectory) {
                 return@withLock false
             }
+            if (sessionBusy()) return@withLock false
             deleteTree(target)
             writeCatalog(records.filterNot { it.id == toolId })
             val updatedSelections = readSelections().filterValues { it != toolId }
