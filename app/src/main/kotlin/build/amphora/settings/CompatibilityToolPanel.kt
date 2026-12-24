@@ -29,8 +29,8 @@ import build.amphora.ui.components.SectionHeader
 import build.amphora.ui.theme.Amphora
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Steam-style per-game selector for complete Amphora-compatible Proton/Wine runtime builds. */
 @Composable
