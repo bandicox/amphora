@@ -19,6 +19,11 @@ import org.tukaani.xz.XZInputStream
 /**
  * Reads only the root runtime manifest from an XZ-compressed tar archive.
  *
+ * The .txz suffix is an accepted alias for .tar.xz; the bytes, not the filename,
+ * determine whether the archive is XZ-compressed tar. GameNative/Winlator WCP
+ * packages are also XZ/tar containers, but have a different profile.json contract
+ * and cannot be installed as Amphora runtimes without a dedicated adapter.
+ *
  * The archive is not installed here. The Rust RuntimeStore performs the
  * authoritative SHA-256, path, file-count, byte-count, manifest and extraction
  * checks before making any imported runtime visible.
@@ -35,13 +40,13 @@ internal object CompatibilityToolArchive {
 
     fun readManifest(archive: File, currentSdk: Int = Build.VERSION.SDK_INT): RuntimeManifest {
         if (!archive.isFile || archive.length() < xzMagic.size) {
-            throw IOException("Select a valid .tar.xz compatibility tool archive")
+            throw IOException("Select a valid XZ-compressed tar archive (.tar.xz or .txz)")
         }
         FileInputStream(archive).use { input ->
             val magic = ByteArray(xzMagic.size)
             readExact(input, magic)
             if (!magic.contentEquals(xzMagic)) {
-                throw IOException("Compatibility tools must be XZ-compressed tar archives (.tar.xz)")
+                throw IOException("Compatibility tools must be XZ-compressed tar archives (.tar.xz or .txz)")
             }
         }
 
@@ -95,6 +100,7 @@ internal object CompatibilityToolArchive {
         val header = ByteArray(TAR_BLOCK_SIZE)
         var entries = 0
         var scannedBytes = 0L
+        var foundWcpProfile = false
         while (true) {
             val hasHeader = readBlockOrEof(input, header)
             if (!hasHeader) break
@@ -125,12 +131,23 @@ internal object CompatibilityToolArchive {
                 return bytes.decodeToString(throwOnInvalidSequence = true)
             }
 
+            if (normalizedPath == "profile.json" && isRegularFile) {
+                foundWcpProfile = true
+            }
+
             val skipped = size + padding(size)
             scannedBytes += skipped
             if (scannedBytes > MAX_SCAN_BYTES) {
                 throw IOException("Runtime manifest was not found near the start of the archive")
             }
             skipExact(input, skipped)
+        }
+        if (foundWcpProfile) {
+            throw IOException(
+                "Detected a GameNative/Winlator WCP package (root profile.json). " +
+                    "WCP uses a different runtime layout and cannot be imported directly. " +
+                    "Renaming it to .tar.xz will not make it Amphora-compatible.",
+            )
         }
         throw IOException("Archive is missing the root amphora-runtime.json manifest")
     }
