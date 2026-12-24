@@ -75,12 +75,12 @@ internal fun CompatibilityToolPanel(game: Game) {
         ) {
             SectionHeader(title = "Compatibility Tools")
             Text(
-                "Choose a complete runtime for this game, or keep the built-in Amphora runtime. Import accepts Amphora Android ARM64/Bionic .tar.xz builds with a root amphora-runtime.json manifest. Standard Steam Proton and Proton-GE desktop packages are not directly compatible with Android.",
+                "Import a complete Amphora Android ARM64/Bionic runtime as .tar.xz or .txz. Both extensions use the same XZ-compressed tar format and must contain a root amphora-runtime.json manifest. GameNative/Winlator .wcp packages use profile.json and a different layout, so they are detected and rejected with an explanation rather than being installed as an incomplete runtime. Standard desktop Steam Proton/Proton-GE builds are not directly compatible with Android.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Amphora.colors.textMuted,
             )
             AmphoraButton(
-                text = "Import compatibility tool (.tar.xz)",
+                text = "Import compatibility tool (.tar.xz / .txz)",
                 onClick = {
                     picker.launch(arrayOf("application/x-xz", "application/octet-stream", "*/*"))
                 },
