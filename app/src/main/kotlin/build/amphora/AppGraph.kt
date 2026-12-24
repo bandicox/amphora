@@ -89,7 +89,9 @@ class AppGraph(val app: Application) {
     /** Work that must outlive the screen that started it: launches, removals. */
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val sdk: AmphoraSdk = AmphoraSdk.get(app)
-    val compatibilityTools: CompatibilityToolManager get() = sdk.compatibilityTools
+    val compatibilityTools: CompatibilityToolManager by lazy {
+        CompatibilityToolManager(app, sdk.dataDir, sdk.recipe, sessionBusy = { sdk.sessions.isBusy() })
+    }
     val messages = Messages()
     val prefs = UiPrefs(app)
     val launcher =
