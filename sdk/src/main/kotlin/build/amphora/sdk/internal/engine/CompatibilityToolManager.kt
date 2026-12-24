@@ -81,7 +81,7 @@ public class CompatibilityToolManager(
     )
 
     /**
-     * Imports a .tar.xz package through SAF, validates its Android target, then
+     * Imports an XZ-compressed tar package (.tar.xz or .txz) through SAF, validates its Android target, then
      * installs it with the same Rust RuntimeStore used by Amphora's bundled runtime.
      */
     public suspend fun importTool(uri: Uri): ImportedCompatibilityTool = withContext(Dispatchers.IO) {
