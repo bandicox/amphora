@@ -1,8 +1,8 @@
 package build.amphora.sdk.internal.engine
 
 import java.io.File
-import java.io.IOException
 import java.io.FileOutputStream
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
