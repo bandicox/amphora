@@ -88,7 +88,10 @@ internal class SessionPreparer(
                 paths.tmp.mkdirs()
                 paths.sessions.mkdirs()
                 planner.prepareCacheDir(plan, prefixId)
-                val shaderPrep = game?.let { shaders.beforeLaunch(plan, selectedRuntime, it) { onStep(LaunchStep.Shaders) } }
+                val shaderPrep =
+                    game?.let {
+                        shaders.beforeLaunch(plan, selectedRuntime, it) { onStep(LaunchStep.Shaders) }
+                    }
                 ensureActive()
                 val prepMs = ((System.nanoTime() - prepStartNs) / 1_000_000L).coerceAtLeast(0L)
                 val prepTimings =
