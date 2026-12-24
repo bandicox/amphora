@@ -277,6 +277,7 @@ public class PrefixStore internal constructor(
         runtime: InstalledRuntime,
         drives: List<DriveMount> = defaultDrives(),
         windowsVersion: String = DEFAULT_WINDOWS_VERSION,
+        useWineMono: Boolean = true,
         onStep: (PrepareStep) -> Unit = {},
     ): File {
         check(id)
@@ -305,7 +306,7 @@ public class PrefixStore internal constructor(
                 }
                 syncDrives(dir, drives)
                 applyWindowsVersion(dir, runtime, windowsVersion)
-                applyMono(dir, runtime, onStep)
+                if (useWineMono) applyMono(dir, runtime, onStep) else linkMono(dir, null)
                 dir
             }
         }
