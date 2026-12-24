@@ -5,12 +5,12 @@ import android.content.Context
 import build.amphora.sdk.R
 import build.amphora.sdk.container.PrefixStore
 import build.amphora.sdk.engine.Component
-import build.amphora.sdk.internal.engine.CompatibilityToolManager
 import build.amphora.sdk.engine.FixIniPatch
 import build.amphora.sdk.engine.InstalledRuntime
 import build.amphora.sdk.engine.Recipe
 import build.amphora.sdk.engine.VulkanDriverManager
 import build.amphora.sdk.internal.AmphoraPaths
+import build.amphora.sdk.internal.engine.CompatibilityToolManager
 import build.amphora.sdk.internal.container.DriveMount
 import build.amphora.sdk.internal.container.InstallScriptParser
 import build.amphora.sdk.internal.container.PrefixDrives
